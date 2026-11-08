@@ -190,10 +190,28 @@ export class CaptureHandler {
     return base.toString()
   }
 
+  /** True if the dev server serves `/<path>` as a data file (not Vite's SPA HTML fallback) */
+  private async isServed(path: string): Promise<boolean> {
+    try {
+      const resp = await fetch(`/${path}`, { method: 'HEAD' })
+      return resp.ok && !(resp.headers.get('content-type') || '').includes('html')
+    } catch {
+      return false
+    }
+  }
+
   /** Trigger capture externally (from UI button) */
-  startCapture() {
+  async startCapture() {
     if (this.points.length === 0) {
       this.updateStatus('No data loaded')
+      return
+    }
+
+    // Playwright reloads the track from the URL, so it must be reachable under public/.
+    // A dragged-in file only knows its bare name — stop here instead of failing 60 s later.
+    const trackPath: string | undefined = (window as any).__getCaptureSession?.()?.trackPath
+    if (trackPath && !(await this.isServed(trackPath))) {
+      this.updateStatus(`/${trackPath} not served — open with ?track=<folder>/TRACK.CSV`)
       return
     }
 

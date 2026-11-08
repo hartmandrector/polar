@@ -188,8 +188,11 @@ async function loadFile(file: File) {
   if (isoMatch) {
     flightDateStr = isoMatch[1].replace(/[:.]/g, '-')
   } else {
-    // Fallback: use file name or folder hints
-    flightDateStr = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9-]/g, '_')
+    // Fallback: the track's public/ folder name (capture output folders are keyed on this,
+    // and every FlySight file is called TRACK.CSV), else the file name
+    const slash = loadedTrackPath?.lastIndexOf('/') ?? -1
+    const folder = slash > 0 ? loadedTrackPath!.substring(0, slash).split('/').pop()! : ''
+    flightDateStr = (folder || file.name.replace(/\.[^.]+$/, '')).replace(/[^a-zA-Z0-9-]/g, '_')
   }
 
   // Build polar evaluator factory for per-point binary search AOA matching
