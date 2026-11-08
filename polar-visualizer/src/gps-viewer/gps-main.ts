@@ -946,7 +946,7 @@ videoRotation.addEventListener('change', () => videoSync.setRotation(parseInt(vi
 videoOpacity.addEventListener('input', () => videoSync.setOpacity(parseFloat(videoOpacity.value) || 0))
 
 function setVideoOffsetFromUI(s: number) {
-  const clamped = Math.max(-900, Math.min(900, s))
+  const clamped = Math.max(-1500, Math.min(1500, s))
   videoSync.setOffset(clamped)
   videoOffset.value = String(clamped)
   videoOffsetNum.value = clamped.toFixed(2)
