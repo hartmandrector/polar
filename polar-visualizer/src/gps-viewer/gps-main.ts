@@ -14,6 +14,7 @@ import { MomentInset } from './moment-inset'
 import { InertialLegend, BodyFrameLegend } from './scene-legend'
 import { CaptureHandler } from './capture-handler'
 import { parseHeadSensorCSV } from './head-sensor'
+import { parseBellySensorCSV, buildBellyDiagnosticCSV, type BellySensorPoint } from './belly-sensor'
 import { parseCameraSensorCSV, parseSyncResult, type CameraMountOffset, type CameraSyncResult, DEFAULT_MOUNT_OFFSET } from './camera-sensor'
 import { a5segmentsContinuous, ibexulContinuous } from '../polar/polar-data'
 import { computeCenterOfMass, computeInertia } from '../polar/inertia'
@@ -1043,6 +1044,62 @@ headTimeOffset.addEventListener('change', () => {
   const offset = parseFloat(headTimeOffset.value) || 0
   scene?.setHeadTimeOffset(offset)
   bodyScene?.setHeadTimeOffset(offset)
+})
+
+// ─── Belly Sensor (AOA correlation) ─────────────────────────────────────────
+
+const bellySensorBtn = document.getElementById('belly-sensor-btn')!
+const bellySensorInput = document.getElementById('belly-sensor-input') as HTMLInputElement
+const bellySensorStatus = document.getElementById('belly-sensor-status')!
+const bellyTimeOffset = document.getElementById('belly-time-offset') as HTMLInputElement
+const bellyDiagExportBtn = document.getElementById('belly-diag-export-btn')!
+let bellyPoints: BellySensorPoint[] = []
+let bellyFileName = ''
+let bellyGpsStartIndex = -1
+
+bellySensorBtn.addEventListener('click', () => bellySensorInput.click())
+
+bellySensorInput.addEventListener('change', async () => {
+  const file = bellySensorInput.files?.[0]
+  if (!file) return
+  bellySensorStatus.textContent = `Loading ${file.name}...`
+  const { points, gpsStartIndex } = parseBellySensorCSV(await file.text())
+  if (points.length === 0) {
+    bellySensorStatus.textContent = 'No valid data found'
+    return
+  }
+  bellyPoints = points
+  bellyFileName = file.name
+  bellyGpsStartIndex = gpsStartIndex
+  bellyTimeOffset.value = '0'
+  alignBellyOffset()
+  const nAoa = points.filter(p => !isNaN(p.aoa)).length
+  bellySensorStatus.textContent = `${points.length} pts (${points[0].t.toFixed(1)}s → ${points[points.length - 1].t.toFixed(1)}s), ${nAoa} with aoa/beta, offset=${bellyTimeOffset.value}s`
+})
+
+/** Same gps_time alignment as the head sensor: sensorT = pipelineT + offset. */
+function alignBellyOffset(): boolean {
+  if (!result || bellyGpsStartIndex < 0) return false
+  const p = bellyPoints[bellyGpsStartIndex]
+  if (isNaN(p.gpsTimeMs)) return false
+  bellyTimeOffset.value = (p.t - (p.gpsTimeMs - result.startEpochMs) / 1000).toFixed(2)
+  return true
+}
+
+bellyDiagExportBtn.addEventListener('click', () => {
+  if (!result) { bellySensorStatus.textContent = 'Load a GPS track first'; return }
+  // Belly file may have been imported before the track; align now if still untouched
+  if (bellyPoints.length && (bellyTimeOffset.value === '' || bellyTimeOffset.value === '0')) alignBellyOffset()
+  const offset = parseFloat(bellyTimeOffset.value) || 0
+  const csv = buildBellyDiagnosticCSV(result, bellyPoints, offset)
+  const base = (bellyFileName || 'belly').replace(/\.csv$/i, '')
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${base}_aoa_diagnostic.csv`
+  a.click()
+  URL.revokeObjectURL(url)
+  bellySensorStatus.textContent = `Exported ${result.points.length} rows${bellyPoints.length ? '' : ' (no belly data loaded — aero columns only)'}`
 })
 
 // ─── Camera Head Position Loading ───────────────────────────────────────────

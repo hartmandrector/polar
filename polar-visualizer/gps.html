@@ -376,6 +376,25 @@
             </div>
           </div>
         </div>
+
+        <div class="chart-row">
+          <div class="chart-container" id="belly-sensor-panel">
+            <div class="chart-header"><span>Belly Sensor (AOA correlation)</span></div>
+            <div id="belly-sensor-controls" style="padding: 8px 12px;">
+              <button id="belly-sensor-btn" style="width:100%;padding:6px 12px;background:#9c27b0;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:13px;">Import Fused Belly Sensor Data</button>
+              <input type="file" id="belly-sensor-input" accept=".csv" style="display:none">
+              <div style="margin-top:6px;font-size:11px;color:#8090a0;">
+                <span id="belly-sensor-status">No data</span>
+              </div>
+              <div style="margin-top:4px;">
+                <label style="font-size:11px;color:#8090a0;">
+                  Time offset (s): <input id="belly-time-offset" type="number" value="0" step="0.1" style="width:60px;background:#1a1a2e;color:#e0e0e0;border:1px solid #334;border-radius:3px;padding:2px 4px;font-size:11px;">
+                </label>
+              </div>
+              <button id="belly-diag-export-btn" style="width:100%;margin-top:8px;padding:6px 12px;background:#2e4a2e;color:#adc;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:12px;">Export Diagnostic CSV</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>

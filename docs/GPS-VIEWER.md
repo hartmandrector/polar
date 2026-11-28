@@ -2,6 +2,8 @@
 
 Post-flight analysis tool that overlays the full aerodynamic segment model onto real FlySight GPS data. Two synchronized 3D scenes — inertial frame and body frame — replay the flight with force vectors, moment arcs, and solved control inputs at every timestep.
 
+![GPS Deployment](../polar-visualizer/docs/gifs/GPS-Deploy.gif)
+
 ## Overview
 
 The GPS viewer bridges the gap between the theoretical aerodynamic model and real-world flight data. It takes raw GPS tracks (position, velocity, altitude at 5–20 Hz), runs them through a processing pipeline, and evaluates the segment model at each point to show what the aerodynamics were doing during the flight.

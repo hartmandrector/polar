@@ -1,0 +1,77 @@
+Here is the complete Central Hub PCB design and Bill of Materials (BOM) alongside the Limb Node BOM, giving you a ready-to-route schematic and parts list for both boards so you can submit them together for PCBA.
+
+1. Central Hub PCB Design (45 × 55 mm, 4-Layer)
+
+The central hub sits in a padded chest or belly pocket, manages power distribution across 4 isolated CAN-FD branches, logs to microSD, and captures high-rate GNSS and air-data telemetry.
+
+A. Power Input & 4-Branch Fault Protection
+
+1. Main Battery Input (XT30 or 2-Pin JST-GH, 6.0 V – 8.4 V 2S LiPo):
+	• Reverse-Polarity & Surge: TI LM74610-Q1 ideal diode controller + CSD17577Q3A N-MOSFET + SMBJ12CA TVS diode.
+	• Hub Logic Buck (5.0 V & 3.3 V): TI TPS62902 (2 A synchronous buck) steps battery voltage down to 5.0 V (for GNSS module & future 5 V sensors), feeding a TI TLV62569 (3.3 V, 2 A) for the STM32H723VGT6 and transceivers, plus a dedicated TI TPS7A2033 ultra-low-noise LDO for the hub IMUs and barometers.
+2. 4× Isolated Limb Trunk eFuses:
+	• Feed the battery rail (VBUS_RAW) through four TI TPS259470ARPWR eFuses—one per branch connector (J1 Left Arm, J2 Right Arm, J3 Legs, J4 Head/Torso).
+	• Set ILIM resistor to 3.3 kΩ (~400 mA trip limit) with auto-retry. A short circuit in any limb trunk disconnects in < 2 µs without disturbing the central flight controller or the other 3 branches.
+
+B. Central MCU (STM32H723VGT6, LQFP-100) Pinout & Peripheral Map
+
+Use an external 25 MHz 4-pad crystal (PH0/PH1) so the PLL generates an exact 80 MHz FDCAN kernel clock for crisp 500 kbps / 2 Mbps bit timing.
+
+Subsystem	Part / Interface	STM32H723VGT6 Pins	Notes
+Branch 1 (Left Arm)	FDCAN1 → TCAN334G (J1)	PD0 (RX), PD1 (TX)	Populate 120 Ω split termination on Hub
+Branch 2 (Right Arm)	FDCAN2 → TCAN334G (J2)	PB12 (RX), PB13 (TX)	Populate 120 Ω split termination on Hub
+Branch 3 (Legs)	FDCAN3 → TCAN334G (J3)	PD12 (RX), PD13 (TX)	Populate 120 Ω split termination on Hub
+Branch 4 (Head/Torso)	SPI4 → MCP2518FD → TCAN334G (J4)	PE2 (SCK), PE5 (MISO), PE6 (MOSI), PE4 (CS), PE3 (INT)	4th physically isolated CAN-FD bus
+Primary Hub IMU 1	ICM-42688-P (SPI1)	PA5 (SCK), PA6 (MISO), PA7 (MOSI), PA4 (CS), PC4 (INT1)	High-precision 6-axis reference
+Redundant Hub IMU 2	Bosch BMI088 (SPI2)	PB13/PB10 (SCK), PC2 (MISO), PC3 (MOSI), PB14 (CS_A), PB15 (CS_G)	Dissimilar sensor for flutter/shock immunity
+Baro / Static Port	TE MS5611-01BA03 (SPI3)	PC10 (SCK), PC11 (MISO), PC12 (MOSI), PA15 (CS)	Route brass/silicone static tube port to housing
+Pitot Airspeed	Sensirion SDP31 (I2C1)	PB6 (SCL), PB7 (SDA)	Dual barbed ports for Pitot total/static tubes
+GNSS (25 Hz)	u-blox MAX-M10S (UART4 + DMA)	PA0 (TX), PA1 (RX), PA2 (TIM2_CH3 1PPS Timepulse)	1PPS disciplines the 200 Hz CAN Sync Beacon
+Flight Data Logger	MicroSD Push-Pull Socket (SDMMC1)	PC8–PC11 (D0–D3), PC12 (CK), PD2 (CMD)	4-bit SDIO mode (~12 MB/s write speed)
+Telemetry / Config	USB-C (USB_OTG_FS) + UART2 (Aux)	PA11 (DM), PA12 (DP), PD5/PD6 (UART2)	Log download, live GUI, or Bluetooth/LoRa link
+
+
+2. Ready-to-Order Bill of Materials (BOM)
+
+All active ICs below are standard production parts stocked by DigiKey, Mouser, and JLCPCB/LCSC for turnkey SMT assembly.
+
+Part A: Remote Limb Node BOM (Order 15× + 3× Spares = 18× Boards)
+
+
+Qty / Board	Designator	Function	Manufacturer Part Number	Package
+1	U1	Limb MCU (170 MHz, FDCAN)	STM32G431KBU6	UFQFPN-32 (5×5 mm)
+1	U2	6-Axis IMU (CLKIN sync)	ICM-42688-P	LGA-14 (2.5×3 mm)
+1	U3	5 Mbps CAN-FD Transceiver	TCAN334GDCNR	SOT-23-8
+1	U4	3.3 V Synchronous Buck (17 V max in)	TPS62901RPJR	VQFN-9 (1.5×2 mm)
+1	U5	3.3 V Ultra-Low-Noise IMU LDO	TPS7A2033PDBVR	SOT-23-5
+1	Q1	Reverse-Polarity P-MOSFET	SI2301CDS-T1-GE3	SOT-23
+1	D1	CAN Bus Dual TVS Diode	PESD1CAN,215	SOT-23
+1	L1	2.2 µH Shielded Buck Inductor	DFE201612E-2R2M=P2	0806 (2.0×1.6 mm)
+1	FL1	CAN Common-Mode Choke	ACT45B-510-2P-TL003	1812
+1	Y1	16 MHz Crystal (±10 ppm)	ABM8W-16.0000MHZ-8-B1U-T3	2016 (2.0×1.6 mm)
+2	J1, J2	4-Pin Right-Angle JST-GH Header	SM04B-GHS-TB(LF)(SN)	SMD 1.25 mm pitch
+
+
+Part B: Central Hub BOM (Order 2× Boards)
+
+
+Qty / Board	Designator	Function	Manufacturer Part Number	Package
+1	U1	Central MCU (550 MHz, 3× FDCAN)	STM32H723VGT6	LQFP-100
+4	U2–U5	5 Mbps CAN-FD Transceivers	TCAN334GDCNR	SOT-23-8
+1	U6	4th Channel SPI CAN-FD Controller	MCP2518FDT-E/QBB	VQFN-20
+4	U7–U10	Per-Branch Programmable eFuses	TPS259470ARPWR	WSON-10
+1	U11	Battery Ideal Diode Controller	LM74610QDGKRQ1	VSSOP-8
+1	U12	Primary Hub IMU	ICM-42688-P	LGA-14
+1	U13	High-Vibration Backup IMU	BMI088	LGA-16
+1	U14	High-Precision Barometer (Static)	MS5611-01BA03	LGA-8
+1	U15	Differential Airspeed Sensor (Pitot)	SDP31	4-Pin SMD Barbed
+1	U16	25 Hz Multi-Constellation GNSS	MAX-M10S-00B	LCC-18
+4	J1–J4	4-Pin Right-Angle JST-GH (Branches)	SM04B-GHS-TB(LF)(SN)	SMD 1.25 mm pitch
+
+
+3. Harness & Mechanical Build Checklist
+
+• Pre-Crimped Silicone Cables: Order 4-pin JST-GH to JST-GH pre-crimped 28 AWG silicone cables (available in 15 cm, 30 cm, 50 cm, and 75 cm lengths from drone suppliers like Holybro, Matek, or Custom Cable makers) so you don't have to hand-crimp 120 micro-pins.
+• Termination Rule: Populate the two 60.4 Ω split-termination resistors on all 4 ports of the Central Hub and on only the 4 end-of-branch limb nodes (Left Wrist, Right Wrist, Left Ankle, Head). Leave them unpopulated (DNP) on the other 11 mid-chain nodes.
+• Environmental Sealing: Coat both sides of every PCB with MG Chemicals 422B Silicone Conformal Coating (masking the JST-GH pins, microSD slot, barometer vent hole, and pitot ports first), then slide each limb node into clear adhesive-lined heat shrink with braided nylon mounting tabs at both ends so they can be sewn into the suit without restricting fabric stretch.
+Would you like the STM32 C/HAL starter code for the 200 Hz CAN-FD Start-of-Frame clock sync and TDMA scheduler, or KiCad PCB layout tips for routing the impedance-controlled CAN-FD differential pairs and sensor planes?

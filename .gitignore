@@ -32,6 +32,12 @@ Thumbs.db
 //BOOTSTRAP.md
 
 # Data files (derived results)
+# Flight/sensor CSVs under public/ are large local datasets; keep them on disk only
+polar-visualizer/public/**/*.csv
+polar-visualizer/public/**/*.CSV
+
+# Large demo GIF (exceeds GitHub 100 MB file limit; keep local only)
+polar-visualizer/docs/gifs/GPS-Deploy.gif
 
 
 # Large 3D model source files (keep only optimized .glb exports)
