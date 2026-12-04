@@ -161,6 +161,9 @@ export class CaptureHandler {
       base.searchParams.set('sensor', session.sensorPath)
       base.searchParams.set('headOffset', session.headTimeOffset.toFixed(2))
     }
+    if (session.eskfSensorPath) base.searchParams.set('eskfSensor', session.eskfSensorPath)
+    if (session.eskfSensorPath) base.searchParams.set('gpsShift', String(session.eskfGpsShift ?? 0))
+    if (session.headSource) base.searchParams.set('head', session.headSource)
     base.searchParams.set('trim', String(session.trimOffset))
     base.searchParams.set('roll', session.rollMethod)
     base.searchParams.set('overlays', session.displayOverlays ? '1' : '0')

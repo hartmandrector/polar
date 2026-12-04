@@ -143,6 +143,32 @@ Auto-alignment uses the `gps_time` column in the fused CSV to compute an offset 
 ### Race Condition Handling
 Sensor data may arrive before the GLB model finishes loading. A `pendingSensorData` queue stores the data and applies it once the model is ready. The model loader checks `sensorData.length > 0` before setting initial visibility.
 
+### Head Model Source
+The **Head model** selector picks the orientation source: **Fused CSV** (sensor_fusion_viewer export), **Camera head position** (Gyroflow; overlays the fused-CSV sensor vectors, as before), or **ESKF head (Polar)**. Loading a source selects it, but loading a fused CSV keeps Camera selected when camera data exists, which was the old camera-priority behavior.
+
+### In-App ESKF (raw SENSOR.CSV)
+**Load SENSOR.CSV (ESKF)** runs the GPS-velocity-aided ESKF from sensor_fusion_viewer inside Polar, so the fused-CSV round trip is no longer needed. Spec: `sensor_fusion_viewer/POLAR-ESKF-PORT.md`.
+- `src/eskf/` is a verbatim copy of `fusion_viewer/src/eskf` at commit `dfd950e`. The only change is that `AxisRemap` is defined locally in `axisRemap.ts`. Do not change the filter math without re-running the parity test.
+- `src/gps/sensor-csv.ts` parses SENSOR.CSV into typed arrays. `src/gps/time-sync.ts` computes the **median** `$TIME` offset and never uses the first entry, which was 963 ms off on 2026-11-21.
+- **Whole-second `$TIME` ambiguity.** On most 2026-11 recordings, 15–55% of `$TIME` entries carry the neighbouring second, and the correct group is not always the largest. The median was wrong on pormenaz: mean NIS 55 instead of 1.27. `wholeSecondCandidates` groups the offsets by whole second; groups holding at least 5% of entries become candidates. With more than one candidate, `resolveWholeSecondSync` scores each one with a 60 s ESKF run over the window with the most GNSS acceleration. A candidate replaces the median group only if its mean NIS is at least 2× lower. This adds about 1–2 s. Recordings with a single group (dome 2026-11-21) keep the plain median, so parity holds. The panel shows the choice, e.g. "Sync: $TIME auto +1 s vs median (window NIS 55.5; 0 s: 986.9)".
+- **GPS shift (s)** (advanced input) is added on top of the resolved sync. It is saved per track in `localStorage` and carried by capture URLs as `gpsShift=`.
+- `gps-viewer/eskf-pipeline.ts` (`runPolarEskf`) uses the seed and options from `eskf-reference.mjs`: device-quaternion seed, gyro scale 1.14 when device quaternions exist, zero biases, identity remap, default tuning, NIS gate 1e4, re-initialization on, GPS shift 0, start at the recording start. It returns struct-of-arrays results per IMU sample:
+  - time: `tSensor`, `tPipeline`, `utcMs`
+  - state: `status`, `qEskf`, `qViewer`, `velNwu`
+  - acceleration: `earthAccelNwu/Ned` (m/s², gravity removed)
+  - rates and biases: `bodyRate`, `gyroBias`, `accelBias`
+  - uncertainty: `headingSigma`, `tiltSigma`
+  - run record: summary and events
+- Time base: `tPipeline = (tSensor·1000 + offsetMs − startEpochMs) / 1000`.
+- The replay runs in `eskf-worker.ts` (≈25–35 s for 20 min at 200 Hz), with progress, Cancel, and a cache of 2 results. `eskf-head-adapter.ts` converts the result to `HeadSensorPoint[]` at 50 Hz, using the fused-CSV export conventions and auto-alignment. The last result is exposed as `window.__polarEskf`.
+- Parity: `src/tests/eskf-parity.test.ts` compares against `src/tests/fixtures/dome-2026-11-21.eskf-ref.json`. The source CSVs are not committed; the test reads their paths from the fixture or from `ESKF_PARITY_SENSOR`/`ESKF_PARITY_TRACK`, and skips when they are absent.
+- Not in this stage: mounting/lever-arm compensation and magnetometer calibration. Old-firmware files without device quaternions fall back to a level + North seed, and the UI warns that heading is unreliable.
+
+### Auto-Load and Captures
+- When a track is loaded from `public/` (`?track=`, capture sessions), the viewer looks for `SENSOR.CSV` beside it. If that file declares device quaternions (checked from its first 64 KB), the ESKF runs automatically and its head is selected. Old-firmware files are skipped, so their fused CSV stays in use. Drag-and-dropped tracks have no folder, so nothing is auto-loaded.
+- In URL auto-configuration, the fused-CSV auto-detection is skipped when the ESKF head is available. `window.__sessionReady` waits for the ESKF run so PNG captures include its head. The Playwright capture test (`C:\dev\playwright-capture\tests\polar-capture.test.ts`) waits up to 300 s for it.
+- Capture sessions and URLs carry `head=<source>`, `eskfSensor=<path>` and `gpsShift=<s>`. When the ESKF head is selected, `sensor=` is omitted. A `SENSOR.CSV` loaded by hand is only reproducible in captures if it is served beside the track.
+
 ## Deployment Rendering
 
 The viewer handles the wingsuit → canopy transition with phase-aware rendering:

@@ -13,9 +13,12 @@ import { BodyFrameScene } from './body-frame-scene'
 import { MomentInset } from './moment-inset'
 import { InertialLegend, BodyFrameLegend } from './scene-legend'
 import { CaptureHandler } from './capture-handler'
-import { parseHeadSensorCSV } from './head-sensor'
+import { parseHeadSensorCSV, type HeadSensorPoint } from './head-sensor'
+import { EskfRunner, EskfCancelledError, fileCacheKey, textCacheKey } from './eskf-client'
+import { DEFAULT_POLAR_ESKF_SETTINGS, formatEskfSummary, formatEskfSync, type PolarEskfResult, type PolarEskfSettings } from './eskf-pipeline'
+import { eskfToHeadSensorPoints, headSensorAutoOffset } from './eskf-head-adapter'
 import { parseBellySensorCSV, buildBellyDiagnosticCSV, type BellySensorPoint } from './belly-sensor'
-import { parseCameraSensorCSV, parseSyncResult, type CameraMountOffset, type CameraSyncResult, DEFAULT_MOUNT_OFFSET } from './camera-sensor'
+import { parseCameraSensorCSV, parseSyncResult, type CameraMountOffset, type CameraSyncResult, type CameraSensorPoint, DEFAULT_MOUNT_OFFSET } from './camera-sensor'
 import { a5segmentsContinuous, ibexulContinuous } from '../polar/polar-data'
 import { computeCenterOfMass, computeInertia } from '../polar/inertia'
 import { solveControlInputs, solveCanopyControls, type ControlInversionConfig } from './control-solver'
@@ -81,6 +84,8 @@ let currentDeployTimeline: DeployReplayTimeline | null = null
 let cachedDeployDetection: ReturnType<typeof detectDeployment> = null
 let loadedTrackPath: string | null = null
 let loadedSensorPath: string | null = null
+/** Raw text of the loaded track (the in-app ESKF re-parses its GNSS velocities). */
+let loadedTrackText: string | null = null
 
 // ─── Canopy Estimator UI Controls ───────────────────────────────────────────
 
@@ -206,6 +211,7 @@ async function loadFile(file: File) {
     pilotMass: 77.5,
     sRef: 2.0,
   })
+  loadedTrackText = text
   const elapsed = ((performance.now() - t0) / 1000).toFixed(2)
 
   const dur = result.duration
@@ -583,6 +589,8 @@ async function loadFile(file: File) {
     })
   }
   captureHandler.setData(result.points, flightDateStr)
+
+  onTrackLoadedForEskf()
 }
 
 // ─── Transport Controls ─────────────────────────────────────────────────────
@@ -972,6 +980,58 @@ const headSensorBtn = document.getElementById('head-sensor-btn')!
 const headSensorInput = document.getElementById('head-sensor-input') as HTMLInputElement
 const headSensorStatus = document.getElementById('head-sensor-status')!
 const headTimeOffset = document.getElementById('head-time-offset') as HTMLInputElement
+const headSourceSelect = document.getElementById('head-source-select') as HTMLSelectElement
+
+// ─── Head model source (Fused CSV / Camera / in-app ESKF) ──────────────────
+type HeadSource = 'fused' | 'camera' | 'eskf'
+let fusedHead: { points: HeadSensorPoint[]; offset: number } | null = null
+let cameraHeadPoints: CameraSensorPoint[] | null = null
+let eskfHead: { points: HeadSensorPoint[]; offset: number } | null = null
+
+/**
+ * Push the selected source to both scenes. Camera orientation is overlaid on
+ * the fused-CSV sensor vectors (the renderer's previous camera-priority
+ * behaviour); the ESKF source supplies both orientation and vectors.
+ */
+function applyHeadSource() {
+  const src = headSourceSelect.value as HeadSource
+  const sensor = src === 'eskf' ? eskfHead : fusedHead
+  const camera = src === 'camera' ? cameraHeadPoints ?? [] : []
+  for (const s of [scene, bodyScene]) {
+    s?.setHeadSensorData(sensor?.points ?? [], sensor?.offset ?? 0)
+    s?.setCameraData(camera)
+  }
+}
+
+function selectHeadSource(src: HeadSource) {
+  headSourceSelect.value = src
+  applyHeadSource()
+}
+
+/**
+ * Loading fused data keeps camera selected if camera data exists (camera used to
+ * take priority). Automated loads (`keepEskf`) also keep an available ESKF head.
+ */
+function onFusedHeadLoaded(points: HeadSensorPoint[], offset: number, keepEskf = false) {
+  fusedHead = { points, offset }
+  const cur = headSourceSelect.value
+  if ((cur === 'camera' && cameraHeadPoints?.length) || (keepEskf && cur === 'eskf' && eskfHead)) applyHeadSource()
+  else selectHeadSource('fused')
+}
+
+function isHeadSource(v: string | null | undefined): v is HeadSource {
+  return v === 'fused' || v === 'camera' || v === 'eskf'
+}
+
+/** Select a requested source (URL / capture session) if its data loaded; returns whether it did. */
+function selectHeadSourceIfAvailable(src: HeadSource): boolean {
+  const ok = src === 'eskf' ? !!eskfHead : src === 'camera' ? !!cameraHeadPoints?.length : !!fusedHead
+  if (ok) selectHeadSource(src)
+  else console.warn(`Head source '${src}' requested but its data is not loaded; keeping '${headSourceSelect.value}'`)
+  return ok
+}
+
+headSourceSelect.addEventListener('change', applyHeadSource)
 
 headSensorBtn.addEventListener('click', () => headSensorInput.click())
 
@@ -1014,8 +1074,7 @@ headSensorInput.addEventListener('change', async () => {
     }
   }
 
-  scene?.setHeadSensorData(points, offset)
-  bodyScene?.setHeadSensorData(points, offset)
+  onFusedHeadLoaded(points, offset)
   headSensorStatus.textContent = `${points.length} pts (${points[0].t.toFixed(1)}s → ${points[points.length - 1].t.toFixed(1)}s) offset=${offset.toFixed(1)}s`
 
   // File pickers don't expose a server path; assume the CSV sits beside the track
@@ -1041,10 +1100,202 @@ async function resolveServedSensorPath(fileName: string): Promise<string | null>
 }
 
 headTimeOffset.addEventListener('change', () => {
+  // The offset field belongs to the fused CSV; the ESKF source is synced from $TIME.
   const offset = parseFloat(headTimeOffset.value) || 0
-  scene?.setHeadTimeOffset(offset)
-  bodyScene?.setHeadTimeOffset(offset)
+  if (fusedHead) fusedHead.offset = offset
+  if (headSourceSelect.value !== 'eskf') {
+    scene?.setHeadTimeOffset(offset)
+    bodyScene?.setHeadTimeOffset(offset)
+  }
 })
+
+// ─── In-app ESKF (raw SENSOR.CSV + TRACK.CSV) ───────────────────────────────
+
+const eskfSensorBtn = document.getElementById('eskf-sensor-btn')!
+const eskfSensorInput = document.getElementById('eskf-sensor-input') as HTMLInputElement
+const eskfSensorStatus = document.getElementById('eskf-sensor-status')!
+const eskfProgressRow = document.getElementById('eskf-progress-row')!
+const eskfProgress = document.getElementById('eskf-progress') as HTMLProgressElement
+const eskfCancelBtn = document.getElementById('eskf-cancel-btn')!
+const eskfSummary = document.getElementById('eskf-summary')!
+const eskfSyncInfo = document.getElementById('eskf-sync')!
+const eskfGpsShiftInput = document.getElementById('eskf-gps-shift') as HTMLInputElement
+const eskfRunner = new EskfRunner()
+
+/** Manual GPS shift (s) for the next track load from URL `gpsShift=` / capture session; else the per-track saved value. */
+let eskfGpsShiftOverride: number | null = null
+const gpsShiftStorageKey = () => `polar.eskfGpsShift:${loadedTrackPath ?? ''}`
+
+function readEskfGpsShift(): number {
+  const v = parseFloat(eskfGpsShiftInput.value)
+  return Number.isFinite(v) ? Math.max(-5, Math.min(5, v)) : 0
+}
+
+function eskfRunSettings(): PolarEskfSettings {
+  return { ...DEFAULT_POLAR_ESKF_SETTINGS, gpsTimeShiftSeconds: readEskfGpsShift() }
+}
+
+eskfGpsShiftInput.addEventListener('change', () => {
+  const v = readEskfGpsShift()
+  eskfGpsShiftInput.value = String(v)
+  try {
+    if (v === 0) localStorage.removeItem(gpsShiftStorageKey())
+    else localStorage.setItem(gpsShiftStorageKey(), String(v))
+  } catch { /* storage unavailable */ }
+  eskfPending = runEskfIfReady()
+})
+
+interface EskfSensorSource {
+  blob: Blob
+  name: string
+  /** Cache identity (file name/size/mtime or served path/size/Last-Modified). */
+  key: string
+  /** Path under public/ when the dev server serves it (captures reload it from there). */
+  servedPath: string | null
+  /** 'auto' = found beside the track; dropped when another track loads. */
+  origin: 'auto' | 'manual'
+}
+let eskfSensor: EskfSensorSource | null = null
+let eskfResult: PolarEskfResult | null = null
+let eskfRunToken = 0
+/** Resolves once the ESKF triggered by the latest track/sensor load has finished (true = ESKF head ready). */
+let eskfPending: Promise<boolean> = Promise.resolve(false)
+/** Explicit SENSOR.CSV path for the next track load (URL `eskfSensor=` / capture session). */
+let eskfSensorOverridePath: string | null = null
+
+eskfSensorBtn.addEventListener('click', () => eskfSensorInput.click())
+eskfSensorInput.addEventListener('change', async () => {
+  const file = eskfSensorInput.files?.[0]
+  eskfSensorInput.value = ''
+  if (!file) return
+  eskfSensorStatus.textContent = `${file.name} (${(file.size / 1e6).toFixed(0)} MB)`
+  const servedPath = await resolveServedSensorPath(file.name)
+  eskfSensor = { blob: file, name: file.name, key: fileCacheKey(file), servedPath, origin: 'manual' }
+  eskfPending = runEskfIfReady()
+  if (!servedPath) eskfSensorStatus.textContent += ' — not found beside track in public/, PNG capture won\'t include it'
+})
+eskfCancelBtn.addEventListener('click', () => eskfRunner.cancel())
+
+/** True if the first 64 KB of a SENSOR.CSV declares (or carries) firmware device quaternions. */
+async function sniffDeviceQuaternions(blob: Blob): Promise<boolean> {
+  const head = await blob.slice(0, 65536).text()
+  const col = head.match(/^\$COL,IMU,.*$/m)
+  if (col) return /(^|,)q_w(,|\s*$)/.test(col[0])
+  const imu = head.match(/^\$IMU,.*$/m)
+  return !!imu && imu[0].trim().split(',').length > 9
+}
+
+/** Fetch a data file served from public/; null when absent or Vite's SPA HTML fallback. */
+async function fetchServedBlob(path: string): Promise<{ blob: Blob; key: string } | null> {
+  try {
+    const resp = await fetch(`/${path}`)
+    if (!resp.ok || (resp.headers.get('content-type') || '').includes('html')) return null
+    const blob = await resp.blob()
+    return { blob, key: `url:${path}:${blob.size}:${resp.headers.get('last-modified') ?? ''}` }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * SENSOR.CSV beside the loaded track (or the explicit override path). Auto-detected
+ * files without device quaternions are skipped — old firmware would get a level
+ * seed with unreliable heading, so the fused CSV stays preferred there.
+ */
+async function findEskfSensorBesideTrack(): Promise<EskfSensorSource | null> {
+  const explicit = eskfSensorOverridePath
+  const folder = getTrackFolder()
+  const path = explicit ?? (folder ? `${folder}/SENSOR.CSV` : null)
+  if (!path) return null
+  const served = await fetchServedBlob(path)
+  if (!served) {
+    if (explicit) eskfSummary.textContent = `ESKF: /${explicit} not found`
+    return null
+  }
+  if (!explicit && !(await sniffDeviceQuaternions(served.blob))) {
+    eskfSensorStatus.textContent = `/${path} has no device quaternions (old firmware) — not auto-run; load it manually for a level-seed ESKF`
+    return null
+  }
+  eskfSensorStatus.textContent = `/${path} (${(served.blob.size / 1e6).toFixed(0)} MB, auto-loaded)`
+  return { blob: served.blob, name: path.split('/').pop() || 'SENSOR.CSV', key: served.key, servedPath: path, origin: 'auto' }
+}
+
+/** A new track invalidates the previous ESKF head; auto-load SENSOR.CSV beside it or re-run a manual one. */
+function onTrackLoadedForEskf() {
+  if (eskfHead) {
+    eskfHead = null
+    eskfResult = null
+    if (headSourceSelect.value === 'eskf') applyHeadSource()
+  }
+  let stored: string | null = null
+  try { stored = localStorage.getItem(gpsShiftStorageKey()) } catch { /* storage unavailable */ }
+  eskfGpsShiftInput.value = String(eskfGpsShiftOverride ?? (stored != null ? parseFloat(stored) || 0 : 0))
+  eskfSyncInfo.textContent = ''
+  eskfPending = (async () => {
+    const found = await findEskfSensorBesideTrack()
+    if (found) eskfSensor = found
+    else if (eskfSensor?.origin === 'auto') {
+      eskfSensor = null
+      eskfSummary.textContent = ''
+    }
+    return runEskfIfReady()
+  })()
+}
+
+async function runEskfIfReady(): Promise<boolean> {
+  const src = eskfSensor
+  if (!src) return false
+  if (!result || !loadedTrackText) {
+    eskfSummary.textContent = 'Waiting for TRACK.CSV…'
+    return false
+  }
+  if (result.format !== 'flysight') {
+    eskfSummary.textContent = 'The ESKF needs a FlySight TRACK.CSV (velN/E/D, sAcc, numSV).'
+    return false
+  }
+  const token = ++eskfRunToken
+  const startEpochMs = result.startEpochMs
+  eskfProgress.value = 0
+  eskfProgressRow.style.display = 'flex'
+  eskfSummary.textContent = 'Reading SENSOR.CSV…'
+  try {
+    const r = await eskfRunner.run(`${src.key}|${textCacheKey(loadedTrackText)}`, {
+      sensor: src.blob, track: loadedTrackText, startEpochMs, settings: eskfRunSettings(),
+    }, {
+      onProgress: (phase, fraction) => {
+        if (token !== eskfRunToken) return
+        eskfProgress.value = phase === 'replay' || phase === 'sync' ? fraction : 0
+        eskfSummary.textContent = phase === 'replay' ? `Running ESKF… ${(fraction * 100).toFixed(0)}%`
+          : phase === 'sync' ? 'Resolving $TIME whole second…'
+          : phase === 'parsing' ? 'Parsing SENSOR.CSV…' : 'Reading SENSOR.CSV…'
+      },
+      onSensorInfo: info => {
+        if (token !== eskfRunToken) return
+        const dur = `${Math.floor(info.duration / 60)}:${(info.duration % 60).toFixed(0).padStart(2, '0')}`
+        eskfSensorStatus.textContent = `${src.servedPath ? '/' + src.servedPath : src.name}: ${info.imuRate} Hz IMU, ${dur}, ${info.timeEntries} $TIME`
+          + ` · sync t₀=${new Date(info.syncOffsetMs).toISOString().slice(11, 23)}Z (${info.syncOutliers} outlier${info.syncOutliers === 1 ? '' : 's'} ignored)`
+          + ` · device quat ${info.hasDeviceQuaternion ? 'yes' : 'NO — level seed, heading unreliable'}`
+      },
+    })
+    if (token !== eskfRunToken) return false
+    eskfResult = r
+    ;(window as unknown as { __polarEskf?: PolarEskfResult }).__polarEskf = r
+    const { points, gpsStartIndex } = eskfToHeadSensorPoints(r)
+    const offset = headSensorAutoOffset(points, gpsStartIndex, startEpochMs) ?? 0
+    eskfHead = { points, offset }
+    eskfSummary.textContent = formatEskfSummary(r) + (r.warnings.length ? ` · ⚠ ${r.warnings.join('; ')}` : '')
+    eskfSyncInfo.textContent = `Sync: ${formatEskfSync(r)}`
+    selectHeadSource('eskf')
+    return true
+  } catch (e) {
+    if (token !== eskfRunToken) return false
+    eskfSummary.textContent = e instanceof EskfCancelledError ? 'Cancelled' : `ESKF failed: ${e instanceof Error ? e.message : String(e)}`
+    if (!(e instanceof EskfCancelledError)) console.error('ESKF run failed:', e)
+    return false
+  } finally {
+    if (token === eskfRunToken) eskfProgressRow.style.display = 'none'
+  }
+}
 
 // ─── Belly Sensor (AOA correlation) ─────────────────────────────────────────
 
@@ -1204,8 +1455,8 @@ function loadCameraCSVData(text: string, syncOffsetMs: number) {
     cameraHeadStatus.textContent = 'No valid camera data found'
     return
   }
-  scene?.setCameraData(points)
-  bodyScene?.setCameraData(points)
+  cameraHeadPoints = points
+  selectHeadSource('camera')
   applyMountOffset()
   cameraMountControls.style.display = ''
   const tStart = points[0].pipelineTimeS.toFixed(1)
@@ -1841,11 +2092,16 @@ function buildCaptureSession(): CaptureSessionState | null {
   const frameRate = 60
   const totalFrames = Math.ceil((bounds.endTime - bounds.startTime) * frameRate)
 
+  const headSource = headSourceSelect.value as HeadSource
   return {
     version: 1,
     trackPath: loadedTrackPath ?? '',
-    sensorPath: loadedSensorPath,
+    // The ESKF head replaces the fused CSV, so captures don't reload the fused file.
+    sensorPath: headSource === 'eskf' && eskfHead ? null : loadedSensorPath,
     headTimeOffset: parseFloat(headTimeOffset.value) || 0,
+    headSource,
+    eskfSensorPath: eskfHead ? eskfSensor?.servedPath ?? null : null,
+    eskfGpsShift: readEskfGpsShift(),
     trimOffset: parseFloat(trimSlider.value) || 10,
     rollMethod: rollSelect.value,
     displayOverlays: overlayToggle.checked,
@@ -1909,18 +2165,22 @@ async function loadSensorFromURL(sensorPath: string, offsetOverride?: number) {
   }
   if (offsetOverride != null && isFinite(offsetOverride)) offset = offsetOverride
   headTimeOffset.value = offset.toFixed(2)
-  scene?.setHeadSensorData(points, offset)
-  bodyScene?.setHeadSensorData(points, offset)
+  onFusedHeadLoaded(points, offset, true)
   headSensorStatus.textContent = `${points.length} pts (${points[0].t.toFixed(1)}s → ${points[points.length - 1].t.toFixed(1)}s) offset=${offset.toFixed(1)}s`
   console.log(`Sensor loaded from URL: ${sensorPath}, ${points.length} pts, offset=${offset.toFixed(2)}s`)
 }
 
 /** Apply a capture session state (from Playwright CAPTURE_INIT or URL param) */
 async function applyCaptureSession(state: CaptureSessionState) {
-  // Load track (awaits full pipeline)
+  // Load track (awaits full pipeline); the ESKF starts from the SENSOR.CSV beside it
   if (state.trackPath) {
+    eskfSensorOverridePath = state.eskfSensorPath ?? null
+    eskfGpsShiftOverride = state.eskfGpsShift ?? null
     await loadFromURL(state.trackPath)
+    eskfSensorOverridePath = null
+    eskfGpsShiftOverride = null
   }
+  const eskfReady = await eskfPending
 
   // Apply UI settings
   trimSlider.value = String(state.trimOffset)
@@ -1965,10 +2225,11 @@ async function applyCaptureSession(state: CaptureSessionState) {
   kfEnabled.checked = state.keyframeEnabled
   kfEnabled.dispatchEvent(new Event('change'))
 
-  // Load sensor data
-  if (state.sensorPath) {
+  // Load fused sensor data unless the ESKF head replaces it
+  if (state.sensorPath && !(state.headSource === 'eskf' && eskfReady)) {
     await loadSensorFromURL(state.sensorPath, state.headTimeOffset)
   }
+  if (isHeadSource(state.headSource)) selectHeadSourceIfAvailable(state.headSource)
 
   console.log('Capture session applied', state)
   ;(window as any).__sessionReady = true
@@ -1999,8 +2260,15 @@ async function applyCaptureSession(state: CaptureSessionState) {
   const autoTrack = urlParams.get('track')
   if (!autoTrack) return
 
-  // 1. Load track (awaits pipeline completion)
+  // 1. Load track (awaits pipeline completion), then wait for the in-app ESKF
+  //    (SENSOR.CSV beside the track, or eskfSensor=<path>) so captures include its head.
+  eskfSensorOverridePath = urlParams.get('eskfSensor')
+  const gpsShiftParam = urlParams.get('gpsShift')
+  eskfGpsShiftOverride = gpsShiftParam != null && Number.isFinite(parseFloat(gpsShiftParam)) ? parseFloat(gpsShiftParam) : null
   await loadFromURL(autoTrack)
+  eskfSensorOverridePath = null
+  eskfGpsShiftOverride = null
+  const eskfReady = await eskfPending
 
   // 2. Apply UI settings from URL params
   const trim = urlParams.get('trim')
@@ -2067,12 +2335,15 @@ async function applyCaptureSession(state: CaptureSessionState) {
   }
   syncHeadingLockReverseUi()
 
-  // 3. Load fused CSV sensor — looks in same folder as track by default
+  // 3. Load fused CSV sensor — explicit sensor= param, else auto-detect beside the
+  //    track unless the ESKF head is available (it is preferred over fused CSVs)
   const sensorParam = urlParams.get('sensor')
   const headOffsetParam = urlParams.get('headOffset')
   const headOffsetOverride = headOffsetParam != null ? parseFloat(headOffsetParam) : undefined
   if (sensorParam) {
     await loadSensorFromURL(sensorParam, headOffsetOverride)
+  } else if (eskfReady) {
+    console.log('Auto-detect sensor: ESKF head available — skipping fused CSV auto-detect')
   } else {
     // Auto-detect: look for fused CSV in same folder as track
     const trackFolder = autoTrack.substring(0, autoTrack.lastIndexOf('/'))
@@ -2111,6 +2382,10 @@ async function applyCaptureSession(state: CaptureSessionState) {
       else console.log('No camera head data in sync-result.json (or no sync-result.json)')
     }
   }
+
+  // 4b. Explicit head model source (capture URLs carry the viewer's selection)
+  const headParam = urlParams.get('head')
+  if (isHeadSource(headParam)) selectHeadSourceIfAvailable(headParam)
 
   // 5. Load keyframes from URL param (base64 JSON) or file
   const kfData = urlParams.get('keyframes')

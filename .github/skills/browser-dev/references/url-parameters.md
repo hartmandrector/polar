@@ -13,7 +13,10 @@ You can preload almost any scenario via the URL — far easier than driving the 
 | `solver` | `0` / `1` | Enable Pass-2 control inversion solver |
 | `axis` | `none`, `euler`, `body`, `both` | Axis-helper visibility |
 | `kf` | `0` / `1` | Enable keyframe overrides |
-| `sensor` | path to fused sensor CSV | Override auto-detected SENSOR fusion file |
+| `sensor` | path to fused sensor CSV | Load this fused CSV (otherwise a fused CSV beside the track is auto-detected only when no ESKF head is available) |
+| `eskfSensor` | path to raw SENSOR.CSV | Run the in-app ESKF from this file (default: `SENSOR.CSV` beside the track, auto-run only if it has device quaternions) |
+| `gpsShift` | seconds (±5) | Manual ESKF GPS shift on top of the automatic `$TIME` sync (overrides the per-track saved value) |
+| `head` | `fused` / `camera` / `eskf` | Head model source to select after loading (ignored if that source has no data) |
 | `glb` | `0` / `1` | `0` = hide 3D model (and show wireframes if available), `1` = show model |
 | `headingLock` | `0` / `1` | Lock inertial scene camera to flight heading |
 | `keyframes` | base64-encoded keyframe JSON | Inject keyframe data |
@@ -28,6 +31,8 @@ You can preload almost any scenario via the URL — far easier than driving the 
 ```
 http://localhost:5173/gps?track=07-29-25/TRACK.CSV&roll=blended&overlays=0&axis=none&kf=1
 ```
+
+`window.__sessionReady` is set only after the in-app ESKF finishes (≈20–60 s for new-firmware recordings with `SENSOR.CSV` beside the track); wait for it before screenshots. The last ESKF result is on `window.__polarEskf`.
 
 ## Polar Visualizer Params
 

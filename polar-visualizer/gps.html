@@ -326,6 +326,14 @@
           <div class="chart-container" id="head-sensor-panel">
             <div class="chart-header"><span>Head Sensor</span></div>
             <div id="head-sensor-controls" style="padding: 8px 12px;">
+              <label style="font-size:11px;color:#8090a0;display:flex;align-items:center;gap:6px;margin-bottom:8px;" title="Which orientation source drives the head model">
+                Head model:
+                <select id="head-source-select" style="flex:1;background:#1a1a2e;color:#e0e0e0;border:1px solid #334;border-radius:3px;padding:2px 4px;font-size:11px;">
+                  <option value="fused">Fused CSV</option>
+                  <option value="camera">Camera head position</option>
+                  <option value="eskf">ESKF head (Polar)</option>
+                </select>
+              </label>
               <button id="head-sensor-btn" style="width:100%;padding:6px 12px;background:#2196f3;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:13px;">Load Fused CSV</button>
               <input type="file" id="head-sensor-input" accept=".csv" style="display:none">
               <div style="margin-top:6px;font-size:11px;color:#8090a0;">
@@ -337,6 +345,29 @@
                 </label>
               </div>
 
+              <!-- In-app ESKF from raw SENSOR.CSV -->
+              <div style="margin-top:10px;border-top:1px solid #334;padding-top:8px;">
+                <button id="eskf-sensor-btn" style="width:100%;padding:6px 12px;background:#00897b;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:13px;" title="Raw FlySight SENSOR.CSV of the loaded TRACK.CSV — runs the GPS-velocity-aided ESKF in a background worker">Load SENSOR.CSV (ESKF)</button>
+                <input type="file" id="eskf-sensor-input" accept=".csv,.CSV" style="display:none">
+                <div style="margin-top:6px;font-size:11px;color:#8090a0;">
+                  <span id="eskf-sensor-status">No SENSOR.CSV</span>
+                </div>
+                <div id="eskf-progress-row" style="margin-top:4px;display:none;align-items:center;gap:6px;">
+                  <progress id="eskf-progress" max="1" value="0" style="flex:1;height:10px;"></progress>
+                  <button id="eskf-cancel-btn" style="padding:2px 8px;background:#4a2e2e;color:#dcc;border:none;border-radius:3px;cursor:pointer;font-size:11px;">Cancel</button>
+                </div>
+                <div style="margin-top:4px;font-size:11px;color:#8090a0;">
+                  <span id="eskf-summary"></span>
+                </div>
+                <div style="margin-top:2px;font-size:11px;color:#8090a0;">
+                  <span id="eskf-sync"></span>
+                </div>
+                <div style="margin-top:4px;">
+                  <label style="font-size:11px;color:#8090a0;" title="Advanced: added to GPS epochs after the automatic $TIME sync (positive moves GPS later). Saved per track; leave 0 unless the sync is known to be off.">
+                    GPS shift (s): <input id="eskf-gps-shift" type="number" value="0" step="0.05" min="-5" max="5" style="width:60px;background:#1a1a2e;color:#e0e0e0;border:1px solid #334;border-radius:3px;padding:2px 4px;font-size:11px;">
+                  </label>
+                </div>
+              </div>
               <!-- Camera Head Position -->
               <div style="margin-top:10px;border-top:1px solid #334;padding-top:8px;">
                 <button id="camera-head-btn" style="width:100%;padding:6px 12px;background:#ff9800;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:13px;">Load Camera Head Position</button>

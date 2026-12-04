@@ -19,6 +19,15 @@ export interface CaptureSessionState {
   /** Head sensor time offset (seconds) — auto-computed or manual */
   headTimeOffset: number
 
+  /** Head model source; 'eskf' re-runs the in-app ESKF from eskfSensorPath (or SENSOR.CSV beside the track) */
+  headSource?: 'fused' | 'camera' | 'eskf'
+
+  /** Raw SENSOR.CSV path relative to public/ for the in-app ESKF (null/absent = auto-detect beside the track) */
+  eskfSensorPath?: string | null
+
+  /** Manual ESKF GPS shift (s) on top of the automatic $TIME sync (absent = per-track saved value / 0) */
+  eskfGpsShift?: number
+
   /** Canopy estimator: trim offset degrees */
   trimOffset: number
 
