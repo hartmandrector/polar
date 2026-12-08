@@ -129,8 +129,8 @@ export function computeExitPose(
   const heldHeading = sourceAngles(points[Math.min(ex.flyingIndex, points.length - 1)]).psi
 
   const tRel = pt.processed.t - ex.pushOffTime
-  const gs = Math.hypot(pt.processed.velN, pt.processed.velE)
-  const pathPitch = -Math.atan2(pt.processed.velD, gs)
+  const gs = Math.hypot(pt.processed.airN, pt.processed.airE)
+  const pathPitch = -Math.atan2(pt.processed.airD, gs)
 
   const w = smoothstep((airspeed(pt) - P.AIRSPEED_START) / (P.AIRSPEED_FULL - P.AIRSPEED_START))
 

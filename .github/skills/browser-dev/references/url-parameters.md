@@ -16,6 +16,7 @@ You can preload almost any scenario via the URL — far easier than driving the 
 | `sensor` | path to fused sensor CSV | Load this fused CSV (otherwise a fused CSV beside the track is auto-detected only when no ESKF head is available) |
 | `eskfSensor` | path to raw SENSOR.CSV | Run the in-app ESKF from this file (default: `SENSOR.CSV` beside the track, auto-run only if it has device quaternions) |
 | `gpsShift` | seconds (±5) | Manual ESKF GPS shift on top of the automatic `$TIME` sync (overrides the per-track saved value) |
+| `wind` | `N,E,D` or `t@N,E,D;t@N,E,D` (m/s, "from" convention, `D` optional, `t` in pipeline seconds) | Constant or keyframed wind for the pipeline (default zero). Rising air is negative `D`. Not saved in capture sessions |
 | `head` | `fused` / `camera` / `eskf` | Head model source to select after loading (ignored if that source has no data) |
 | `glb` | `0` / `1` | `0` = hide 3D model (and show wireframes if available), `1` = show model |
 | `headingLock` | `0` / `1` | Lock inertial scene camera to flight heading |

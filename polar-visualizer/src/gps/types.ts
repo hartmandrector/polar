@@ -74,6 +74,12 @@ export interface GPSProcessedPoint {
   accelE: number;
   accelD: number;
   
+  // Air-relative velocity (NED, m/s): smoothed ground velocity + wind.
+  // Equal to velN/E/D in zero wind. Use for flight direction; use vel* for inertial motion.
+  airN: number;
+  airE: number;
+  airD: number;
+
   // Derived aero state
   airspeed: number;        // m/s (after wind correction)
   groundSpeed: number;     // m/s horizontal

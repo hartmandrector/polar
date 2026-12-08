@@ -215,9 +215,10 @@ export function estimateCanopyState(
 
   if (p.airspeed < config.minAirspeed) return invalid
 
-  const vN = p.velN
-  const vE = p.velE
-  const vD = p.velD
+  // Air-relative velocity for the lift/drag split; acceleration stays inertial
+  const vN = p.airN
+  const vE = p.airE
+  const vD = p.airD
   const vel = p.airspeed
 
   // Measured acceleration (NED) — from LS estimator

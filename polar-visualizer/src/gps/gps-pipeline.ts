@@ -17,7 +17,7 @@ import { unwrapAngles } from './math-utils';
 import { getRho, dynamicPressure } from './atmosphere';
 import { geodeticToNED } from './geo-utils';
 import { extractAero, SystemPolarPoint, applyInverseDKE, type PolarEvaluator, type PolarEvaluatorFactory } from './wse';
-import { zeroWind, applyWindCorrection } from './wind-model';
+import { zeroWind, applyWindCorrection, windAt, type WindField } from './wind-model';
 import { FlightComputer } from './flight-computer';
 import type { FlightComputerInput } from './flight-computer';
 import {
@@ -40,8 +40,8 @@ export interface PipelineConfig {
   accelWindowSize: number;
   /** Temperature offset from ISA (°C) */
   temperatureOffset: number;
-  /** Wind vector (meteorological "from" convention, NED). Default: zero wind */
-  wind: WindVector;
+  /** Wind field (meteorological "from" convention, NED): constant or keyframed in time. Default: zero wind */
+  wind: WindField;
   /** Pre-built system polar table for AOA estimation (fallback) */
   polarTable?: SystemPolarPoint[];
   /** Factory for per-point evaluator — uses matching rho/airspeed (preferred) */
@@ -132,7 +132,7 @@ export function processGNSSData(
 
     // Wind correction
     const { avN, avE, avD } = applyWindCorrection(
-      smoothN[i], smoothE[i], smoothD[i], config.wind,
+      smoothN[i], smoothE[i], smoothD[i], windAt(config.wind, times[i]),
     );
     const airspeed = Math.sqrt(avN * avN + avE * avE + avD * avD);
     const groundSpeed = Math.sqrt(smoothN[i] * smoothN[i] + smoothE[i] * smoothE[i]);
@@ -146,6 +146,9 @@ export function processGNSSData(
       accelN: accelN[i],
       accelE: accelE[i],
       accelD: accelD[i],
+      airN: avN,
+      airE: avE,
+      airD: avD,
       airspeed,
       groundSpeed,
       posN: posN[i],

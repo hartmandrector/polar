@@ -120,6 +120,10 @@ function pilotVel(pt: GPSPipelinePoint): Vec3 {
   return { x: pt.processed.velN, y: pt.processed.velE, z: pt.processed.velD }
 }
 
+function pilotAirVel(pt: GPSPipelinePoint): Vec3 {
+  return { x: pt.processed.airN, y: pt.processed.airE, z: pt.processed.airD }
+}
+
 /** Bridle payout [m] vs normalized time: accelerates from rest, then constant rate */
 function payout(u: number): number {
   const r = DEPLOY_CHAIN_PARAMS.PAYOUT_RAMP
@@ -177,10 +181,10 @@ export function buildDeployChainSeries(
   const right: Vec3 = frozen
     ? bodyToInertial({ x: 0, y: 1, z: 0 }, frozen.roll, frozen.theta, frozen.psi)
     : { x: 0, y: 1, z: 0 }
-  // Direction the chain trails: opposite the velocity
+  // Direction the chain trails: opposite the air-relative velocity
   let lastAxis: Vec3 = { x: -1, y: 0, z: 0 }
   const trailAxis = (pt: GPSPipelinePoint): Vec3 => {
-    const v = pilotVel(pt)
+    const v = pilotAirVel(pt)
     if (len(v) > 2) lastAxis = mul(norm(v), -1)
     return lastAxis
   }
