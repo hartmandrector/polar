@@ -1,79 +1,73 @@
 # Sensor Compensation, Wind and Deployment Swing — Plan
 
-**Status:** Planning only. No code has been written for any step. Last updated 2026-12-07.
-**Related:** [GPS-VIEWER.md](GPS-VIEWER.md), [ESKF-ATTITUDE.md](ESKF-ATTITUDE.md), [DEPLOYMENT-ESTIMATION.md](DEPLOYMENT-ESTIMATION.md), [HEAD-POSITION.md](HEAD-POSITION.md), [GPS-PROCESSING-PIPELINE.md](GPS-PROCESSING-PIPELINE.md). Predecessor: `SENSOR-MOUNTING-COMPENSATION-PLAN.md` in the `sensor_fusion_viewer` repo.
+**Status:** Step 1 (wind plumbing) and step 2 (IMU event timing) done. Planning complete for steps 3, 4 and 5. Last updated 2026-12-08.
+**Related:** [GPS-VIEWER.md](GPS-VIEWER.md), [ESKF-ATTITUDE.md](ESKF-ATTITUDE.md), [DEPLOYMENT-ESTIMATION.md](DEPLOYMENT-ESTIMATION.md), [HEAD-POSITION.md](HEAD-POSITION.md), [GPS-PROCESSING-PIPELINE.md](GPS-PROCESSING-PIPELINE.md). Predecessor: `SENSOR-MOUNTING-COMPENSATION-PLAN.md` in the `sensor_fusion_viewer` repo. The version with the reviewer's inline comments is in git history (commit `2d950e9`).
 
 ## Goal
 
 The GPS viewer treats the helmet FlySight's velocity as the pilot's velocity, and ground velocity as air velocity. That causes three visible problems:
 
-1. **Head motion looks like pilot motion.** Under canopy, head turns move the sensor by up to about 1 m/s, and the canopy is rendered moving with them.
+1. **Head motion moves the canopy.** The decomposition subtracts gravity and pilot drag from GPS-derived acceleration to get the canopy line direction. Under canopy the speeds are low, so quick head movements (looking up to clear the toggles, down at the landing area) briefly change the GPS velocity by up to about 0.5 m/s. That shows up in the derived acceleration and makes the rendered canopy pitch and roll. Apart from deployment there is little real body rotation under canopy, so the head gyro can remove it.
+2. **Events are timed from smoothed GPS.** Push-off and line stretch come from GPS with about 1 s of smoothing, although the head IMU records them at 101 Hz. On pormenaz the GPS line stretch landed 5.4 s early, inside the flare (fixed in step 2).
+3. **There is no wind.** Wingsuit and canopy align with the airspeed, not the ground speed. In wind, the swing at deployment can cancel the ground speed or reverse it while the airspeed is still well forward, and the viewer renders the canopy flying backwards. That is the source of the deployment spins. Adding wind has fixed them in other projects.
 
-Yes, we're using the GPS velocity And gps velocity derived acceleration With the GPS antenna mounted on the The helmet. The head movement definitely effects it when we look up to clear the toggles and down at the landing area the rotation and motion of the head sensor and motion under canopy Because the speeds aren't very fast to begin with. So definitely quick jerky head movements Affect the gps speeds breifly which affect the canopy decomposition Via the acceleration. So that's the main thing. We subtract gravity and pilots drag From the GPS acceleration to get the to get the canopy normal line But the Acceleration Was affected By the head movement. So the speeds are only a couple miles an hour.  but it's the acceleration. And the direction of that canopy normal that makes the canopy rendering move around, pitch, and roll. There really aren't that many body movements Aside from the deployment So we should be able to use the gyro to compensate In the velocity because the velocity is where All of the vectors come from  And if we remove it from the velocity then it will get removed from the acceleration too when we calculate the acceleration in the filter. So we can remove head motion. By correcting it with the gyro(head)body motion from deployment, And correcting via the GPS velocity which we use In our decompositions. Maybe it won't work exactly the way that I'm thinking because We're planning to use the already smooth velocities. I'm not sure if that will work or not. Maybe we could use the already smooth velocities and Subtract the acceleration. Before we do the decomposition??  I think we might have to subtract The false rotation induced velocities. Before doing the filtering In order to get the acceleration correct for our decomposition. 
-Anyways, this is sort of the crux of our strategy, so we should talk about this one more time before we start implementing stuff. I may be wrong, so I'm really interested to get your feedback on this.
+The plan has four parts: wind, IMU event timing, head-motion correction, and a modelled deployment swing.
 
-
-2. **Events are timed from smoothed GPS.** Push-off and line stretch come from 20 Hz GPS with about 1 s of smoothing, although the head IMU records them at 101 Hz.
-3. **There is no wind.** Heading and aero angles come from ground velocity. During deployment the horizontal ground speed can fall to a few m/s or reverse, and the rendered canopy spins through turns that did not happen.
-
-The plan has four parts: wind, IMU event timing, lever-arm compensation, and the deployment swing.
-
-## Decisions so far
+## Decisions
 
 | Topic | Decision |
 |---|---|
-| Order | Wind plumbing goes in first, because it touches the most code and is hardest to retrofit. The wind estimator comes last. |
-| Lever-arm compensation | Applied to the ESKF output as pure kinematics. `src/eskf` stays a verbatim copy and the parity test stays untouched. |
-| Deployment swing | **Modelled as a pendulum, never replayed from a recording.** Deployments vary too much (opening speed, body twist, line twist, off-heading openings, a brief turn before things settle) for one recording to stand in for another. |
-| Role of recordings | Head and belly recordings are calibration data: they tell us whether the modelled pendulum reproduces a real swing. They are not templates. |
-| Head-only jumps | Head plus GPS cannot show body twist. GPS follows the centre of gravity well; the head sensor follows local head motion. The model must work without torso data. |
-| Automatic vs manual wind | Leaning automatic. Manual keyframes as pins and as a fallback is proposed, not yet agreed. |
+| Order | Wind plumbing first, because it touches the most code. The wind estimator comes last. |
+| General-purpose input | Everything must work from GPS plus one head sensor. Belly and other sensors are calibration data. |
+| Head-motion correction | Subtract the head-rotation velocity from the **raw GPS velocity before smoothing**, so the derived acceleration is corrected too. The ESKF runs unchanged; `src/eskf` stays a verbatim copy. |
+| Reference point | The neck pivot. Correcting sensor → neck is exact with the head gyro. Neck → CG needs torso rate, which the head sensor does not measure. |
+| Deployment swing | **Modelled as a pendulum, never replayed from a recording.** Deployments vary too much (opening speed, body twist, line twist, off-heading openings, a brief turn before settling). |
+| Body twist | Zero for now. Later possibly a bounded twist (20–30° at most) tied to off-heading openings, or measured when a second sensor is supported. Head data cannot separate body twist from line twist or a turned head. |
+| Manual deployment overrides | The existing timing overrides are enough. Off-heading already shows in GPS because the canopy flies where it points. |
+| Wind parameterization | **By time**, not altitude. BASE wind is dominated by terrain (valley winds, lift up the slopes, mechanical turbulence), not horizontal layers. |
+| Wind components | **Three, including vertical.** Lifting air is one of the strongest signals. |
+| Crab angle from head heading | **Not used.** The pilot can look off to one side for a whole jump. |
+| Belly mount offset | 4° nose-up default when a belly sensor is used. |
 
 ## Evidence from recordings
 
-Times are pipeline seconds: seconds after the first fix of the head `TRACK.CSV`. The head-sensor numbers come from the first planning session's probe; its raw output was re-read but the script was not re-run. The belly numbers were measured in the second session.
+Times are pipeline seconds: seconds after the first fix of the head `TRACK.CSV`. Video times are from the viewer timeline (mm:ss.s → seconds).
 
-### Head sensor, two jumps
+### Deployment sequence
 
-The head IMU runs at 101 Hz with a steady 9.87 ms step. Acceleration reached 4.2–4.8 g without clipping, so the ±2 g limit mentioned in [DEPLOYMENT-ESTIMATION.md](DEPLOYMENT-ESTIMATION.md) does not apply to these files.
+Line stretch comes just before the opening shock and causes it. A tightly packed or slow canopy can hesitate; otherwise it catches air at line stretch. The shock is sometimes light, but deceleration always swings the pilot feet-to-earth, which is why the sensor data is useful.
 
-| Event | pormenaz | molaire |
-|---|---|---|
-| GPS push-off | 883.20 | 1196.00 |
-| IMU end of leg drive (1.2→2.5 g, spike 3.9–4.8 g, then below 0.5 g) | ≈ 883.45 | ≈ 1195.70 |
-| GPS line stretch | 911.70 | 1245.10 |
-| IMU jolt (0.1 s, 2.5–4.3 g) | 917.1 | 1244.1 |
-| IMU rotation (300–390°/s for about 0.3 s near 1 g) | 917.6–917.9 | 1244.7–1244.9 |
-| IMU sustained 2–3 g load | 918.0–918.9 | 1245.0–1245.6 |
+| Event | pormenaz video | pormenaz head IMU | molaire video | molaire head IMU | molaire belly IMU |
+|---|---|---|---|---|---|
+| GPS push-off | — | 883.20 (GPS) | — | 1196.00 (GPS) | — |
+| End of leg drive (1.2→2.5 g, spike, then < 0.5 g) | — | ≈ 883.45 | — | ≈ 1195.70 | — |
+| Pilot chute grab | — | — | 1242.3 | — | — |
+| Pilot chute release | 915.0 | — | 1242.5 | — | — |
+| Bridle stretch (pin release) | — | — | 1243.3 | — | — |
+| GPS line stretch | — | 911.70 (GPS, before step 2) | — | 1245.10 (GPS, before step 2) | — |
+| Line stretch | 916.1 | jolt 917.1 (0.1 s, 2.5–4.3 g) | 1244.0 | jolt 1244.1 | head-up pitch starts, 30–80°/s |
+| Load, start of swing | 916.4 | — | 1244.2 | — | — |
+| Fast rotation | — | 917.6–917.9 (300–390°/s) | — | 1244.7–1244.9 | 1244.7–1245.0, about 220°/s |
+| Max swing (belly up) | 917.3 | — | 1245.4 | — | 1245.3, load 70° past hang |
+| Sustained 2–3 g | — | 918.0–918.9 | — | 1245.0–1245.6 | peak 2.2 g at 1245.6 |
 
-- **Push-off:** the GPS detector is 0.25 s early on one jump and 0.3 s late on the other.
-- **Line stretch on pormenaz:** the GPS anchor sits inside the flare, about 5.4 s before the jolt. This was with the default pipeline config and still needs confirming in the viewer.
-- **Lever-arm size**, assuming 0.2 m from sensor to neck pivot:
-  - Wingsuit cruise: 0.2 m/s at the 95th percentile, which is negligible.
-  - Canopy: 0.7 m/s at the 95th percentile, and above 0.3 m/s for 18–24% of the time, against 9–11 m/s of speed.
-- **Low airspeed after opening:** both jumps dropped to 4.4 m/s horizontal ground speed.
+Video sync: pormenaz −880.49 (`edit-VID_20260919_114038_00_0745904-9606`), molaire −1194.47 (`bellyaoaedit0481-6000.mp4`).
 
-### Head and belly together on Molaire
+- **Molaire agrees.** Video and IMU line stretch differ by 0.1 s, and max swing by 0.1 s. GPS line stretch is 1.1 s late.
+- **Pormenaz video labels are about 1 s early; the IMU timing is right.** The saved capture URL (`public/pormenaz/address.txt`) needed `lsOffset=5.5` on top of the old GPS line stretch: 911.7 + 5.5 = 917.2, matching the IMU jolt at 917.1. Fused vs in-app ESKF makes no difference, because line stretch was GPS-derived. The root cause was the GPS detector picking the flare (see step 2).
+- **Pormenaz** had a hard flare and climbed into near 0 g at very low airspeed before deploying, so line stretch carried little force.
+- **Molaire** had a light opening shock, then some twisting and an off-heading. The load was the clearest signal.
+- **The fast rotation is the body swinging.** The belly shows the torso rotating in the same interval as the head, so head and body rotate together at deployment.
+- **Swing timing fits a pendulum.** Load to max swing is 1.2 s on molaire and 0.9 s on pormenaz (see step 5).
+- **Net torso pitch** from prone to hanging is 84° from the belly gyro and 95–100° from the load direction. The model uses 80° (`HANG_PITCH_DEG`).
+- **Body twist on molaire:** about 150° of rotation range about the long axis during opening.
 
-Molaire is the one jump so far with both sensors. Both clocks agree to within about 0.2 s using the plain `$TIME` median on each file.
+### Size of the head-motion effect
 
-| Time | Belly sensor (torso) | Head sensor |
-|---|---|---|
-| 1239.3–1241.0 | Flare: 2.2 g falling to 1.5 g, torso pitching up about 30° | Same load |
-| 1241.4–1243.5 | Unloaded to 0.35–0.5 g, torso back to level | Lower too, with 0.3 s peaks of 0.9–1.5 g |
-| 1244.1 | Torso starting to pitch head-up (30–80°/s) | Jolt, 2.5 g |
-| 1244.7–1245.0 | Torso pitching head-up at about 220°/s (0.3 s average) | 300–390°/s, peak 3.8 g |
-| 1245.3 | Swing peak: load direction about 70° past its steady-hang position | 3.2 g |
-| 1245.6 | Peak load seen at 13 Hz: 2.2 g | 2.9 g |
-| 1246–1251 | Back near the hang within about 1 s, then swings of up to 25° | — |
-| after 1251 | Steady hang, load within 5–10° of the spine axis | — |
-
-What this adds:
-
-- **The fast rotation is the body swinging, not only the neck.** The first session read the 300–390°/s burst as mostly neck motion because the head stayed near 1 g. The belly shows the torso rotating in the same interval. Both fit a body rotating about a point near the shoulders, which is where the risers attach.
-- **Net torso pitch from prone to hanging** is 84° by integrating the belly gyro, and 95–100° by the direction of the load. The existing model uses 80° (`HANG_PITCH_DEG`).
-- **There was body twist on this jump.** Rotation about the body's long axis ranged over about 150° during the opening. Head and GPS data alone would not have shown it.
-- These angles come from one axis of a 13 Hz gyro and from the load direction. They are indicative, not an attitude solution, and they describe one deployment.
+- Sensor → neck is 0.17 m (measured, see step 3).
+- A 3 rad/s head turn moves the sensor about 0.5 m/s. After smoothing this still leaves around 1 m/s² of false acceleration, which tilts the canopy line direction by about 6° against roughly 9.8 m/s² of canopy load.
+- From the head probe (0.2 m arm): under canopy 0.7 m/s at the 95th percentile and above 0.3 m/s for 18–24% of the time; in wingsuit flight 0.2 m/s at the 95th percentile.
+- Both jumps dropped to 4.4 m/s horizontal ground speed after opening.
 
 ## Belly sensor data (Molaire)
 
@@ -88,32 +82,22 @@ Files are in `polar-visualizer/public/molaire/belly/` (`SENSOR.CSV`, `TRACK.CSV`
 | Recording span | 369–1784 s | −11–1303 s |
 | `$TIME` whole-second split | 45% / 53% / 2% | 48% / 44% / 8% |
 
+- **Belly GPS is poor.** The unit faces down and sees few satellites. Head GPS with belly IMU gives slightly better results.
+- **Clocks** agree to within about 0.2 s using the plain `$TIME` median on each file. The belly file needs the same `resolveWholeSecondSync` treatment as the head file before sub-second comparisons are trusted.
+- **13 Hz** resolves the swing but not the 0.1 s jolt.
+- **No device quaternions**, so the in-app ESKF needs a level-plus-heading seed. The axis remap is hard-coded to identity in [eskf-pipeline.ts](../polar-visualizer/src/gps-viewer/eskf-pipeline.ts); a belly run needs a remap setting passed into `ImuCalibration.axisRemap`, outside `src/eskf`.
+- **Before the exit the two gyros are unrelated** (correlation 0.00 over 13 minutes).
+
 ### Axis transform
 
-**Negate X and Y, keep Z.** That is one 180° turn about the sensor Z axis, and it is the same as a 180° turn about X followed by one about Y. In the ESKF's terms it is `axisRemap = { bodyX: '-X', bodyY: '-Y', bodyZ: '+Z' }`.
+**Negate X and Y, keep Z**: `axisRemap = { bodyX: '-X', bodyY: '-Y', bodyZ: '+Z' }`, a 180° turn about Z (equal to 180° about X then 180° about Y). Raw belly axes are X left, Y toward the feet, Z out through the back; after the remap X right, Y toward the head, Z up in flight.
 
-Raw belly axes are X toward the pilot's left, Y toward the feet, Z out through the back. After the remap they are X right, Y toward the head, Z up in flight, which is the mapping the `sensor_fusion_viewer` AoA export states in its header.
+- **Accelerometer (proof):** wingsuit load on raw +Z (1.0–1.4 g); standing and canopy hang on raw −Y (0.92–1.1 g).
+- **Gyro (agreement):** the best-fit belly→head rotation sits 40–44° from this transform and at least 146° from the alternatives. The remainder is helmet tilt and head posture.
 
-Evidence:
+### AoA diagnostic
 
-- **Accelerometer.** In wingsuit flight the load is on raw +Z (1.0–1.4 g, X and Y near zero). Standing at the exit and hanging under canopy it is on raw −Y (0.92–1.1 g).
-- **Gyro.** A best-fit rotation from belly rates to head rates was computed for the wingsuit and deployment segments. In both it sits 40–44° from "X and Y negated", and at least 146° from identity or a single 180° turn about X or about Y. The 40° remainder is expected: the head sensor is tilted on the helmet and the head is not aligned with the torso.
-- The gyro fit is loose (the head moves independently), so treat the accelerometer result as the proof and the gyro result as agreement.
-
-### Limits
-
-- **13 Hz** resolves the swing (period around 2 s) but not the 0.1 s jolt, and angular acceleration from it is poor.
-- **No device quaternions**, so the in-app ESKF cannot seed from the device and will not auto-run. It needs the level-plus-heading seed and an explicit sensor path.
-- **The axis remap is hard-coded to identity** in [eskf-pipeline.ts](../polar-visualizer/src/gps-viewer/eskf-pipeline.ts). Running the belly through the in-app ESKF needs a remap setting passed into `ImuCalibration.axisRemap`. That does not touch `src/eskf`.
-- **Before the exit the two gyros are unrelated** (rotation-rate correlation 0.00 over 13 minutes), so ground data cannot be used to relate the sensors on this jump.
-
-comments:  There are also issues with the GPS data from the belly sensor. Because it's. Facing down it doesn't get a lot of satellites in the GPS speed data is actually quite poor. It doesn't appear to affect the filter, but When I use the head GPS data and the sensor data from the belly I get A little bit better result it seems like.
-
-The analysis is spot on Jolt rotation and load from the Molaire jump Is best. Seen from the center's point of view, just the way that you did it, you were spot on there. Umm the easiest way for me to do this is to put it into the polar project here and load up the video. I loaded the Belly AOA Edit video. And. Synced it in at.  -1194.47.  I'm not sure if I got the sync perfect.
-
-### Existing AoA diagnostic
-
-`bellySENSOR_fused_eskfaxisremapaoa_aoa_diagnostic.csv` (OneDrive, same folder) joins the GPS-derived aerodynamics with the belly ESKF attitude. Over the wingsuit window (1200–1239 s, 782 rows):
+`bellySENSOR_fused_eskfaxisremapaoa_aoa_diagnostic.csv` (OneDrive, same folder), wingsuit window 1200–1239 s:
 
 | Quantity | Mean | SD |
 |---|---|---|
@@ -122,132 +106,127 @@ The analysis is spot on Jolt rotation and load from the Molaire jump Is best. Se
 | Belly − aero AoA | +3.9° | 4.7° (correlation 0.56) |
 | Belly sideslip | +6.7° | 9.6° |
 
-Belly sideslip starts at +23° just after exit and reaches about 0° by 1214 s. That looks like the filter's heading still converging after exit, since it has no device quaternion to start from, but a real sideslip cannot be ruled out from this file. The export assumed zero wind and zero mount offset.
+The +3.9° is consistent with a sternum mount sitting about 4° above the polar estimate; every part of the suit likely has its own small AoA offset. Belly sideslip starts at +23° after exit and reaches about 0° by 1214 s, most likely the filter's heading converging without a device quaternion. The export assumed zero wind.
 
 ## Work order
 
-### 1. Wind plumbing, no estimator
+### 1. Wind plumbing, no estimator ✅
 
-A wind field maps (time, altitude) to a wind vector, with three sources: zero, constant, and manual keyframes.
+A wind field maps time to a 3-D wind vector (north, east, down), with three sources: zero, constant, and manual keyframes in time.
 
-- [wind-model.ts](../polar-visualizer/src/gps/wind-model.ts) is a placeholder already called by the pipeline with `zeroWind()`. It uses the meteorological "from" convention: airspeed = ground velocity + wind.
-- Air-relative velocity feeds aero extraction and heading. Inertial acceleration still feeds forces.
-- The first session counted about 20 files that read velocity or heading, and noted that [canopy-estimator.ts](../polar-visualizer/src/gps-viewer/canopy-estimator.ts) mixes ground velocity components with airspeed magnitude.
-- **Acceptance:** zero wind reproduces today's output exactly.
+**Done:**
+- [wind-model.ts](../polar-visualizer/src/gps/wind-model.ts) has `WindField` (a constant `WindVector` or keyframes), `windAt(field, t)` (linear between keyframes, held at the ends) and `parseWindField`. "From" convention: airspeed = ground velocity + wind; rising air is negative `wD`.
+- The pipeline evaluates the field per point and stores air-relative velocity as `airN/airE/airD` on each processed point, beside the inertial `velN/velE/velD`.
+- Switched to air velocity: the canopy estimator's lift/drag split and pilot-drag direction, the exit pose's path pitch, and the deploy chain's trailing direction. Inertial velocity is kept for forces, positions, the bridle sim's initial velocity, the heading-lock camera and the ground-speed chart.
+- Viewer: `?wind=N,E,D` or `?wind=t@N,E,D;t@N,E,D` (pipeline seconds).
+- **Acceptance met:** on the molaire head track, zero wind gives identical output on all 26,052 points, with air velocity equal to ground velocity.
 
-### 2. IMU event timing (pass 1)
+**Not yet:** a wind UI and keyframe editor, saving wind in capture sessions, and wind in the bridle sim's drag.
 
-- Detect the end of the leg drive for push-off.
-- Detect the deployment sequence (jolt → rotation → load) as a template, with flare rejection so the pre-deployment flare is not mistaken for opening.
-- Results feed the existing deploy anchors as `detected`. The GPS detectors stay as the fallback when there is no `SENSOR.CSV`.
-- Do not set thresholds until the events are named from video (see open questions).
+### 2. IMU event timing ✅
 
-### 3. One lever-arm profile, in metres
+**IMU signatures** (raw |specific force| in g, |gyro| in °/s), consistent on all 13 stored jumps:
 
-Sensor → neck pivot → riser attachment (shoulders) → centre of gravity, defined once and used by compensation, rendering and the pendulum.
+- **Exit:** leg drive at 1.3–6 g ends abruptly in a float below 0.6 g. Push-off is the end of the leg drive.
+- **Deploy:** flare (sustained 1.5–2.8 g, low rotation) → ballistic float below 0.6 g (this is what trips the flight computer's deploy mode, so the mode transition comes 1–2.5 s before line stretch) → PC toss (gyro spike 130–170°/s, |f| < 2 g) → line-stretch jolt (> 2 g with > 150°/s) → opening load and the feet-to-earth swing.
 
-- The profile is editable and records whether each value is measured or estimated.
-- Each recording has 15–20 minutes of ground head-turning that can fit sensor-to-neck as a cross-check on ruler measurements.
-- The first session reported shoulder-to-CG as 0.30 m in the model, against a 1.0 m pendulum in [deploy-pose.ts](../polar-visualizer/src/gps-viewer/deploy-pose.ts). These need not conflict: a swinging body behaves like a simple pendulum of length `(I/m + d²)/d`, where `d` is pivot-to-CG and `I` the inertia about the CG, which is of order 1 m for `d` = 0.30 m. Step 5 should compute it from the mass model instead of a hand-set constant.
+**GPS root causes fixed** in [deploy-detector.ts](../polar-visualizer/src/gps-viewer/deploy-detector.ts) and [exit-detector.ts](../polar-visualizer/src/gps-viewer/exit-detector.ts):
 
-### 4. Reference-point transfer (pass 2)
+- **The flare was captured.** The peak search ran ±10 s around the mode transition, so a hard flare could win (pormenaz, 04-28-25, 05-04-2025-1). The search now starts at the pre-deployment float (|a − g| < 5 m/s² within 3 s of the transition), falling back to −10 s.
+- **Sample rate from the first two points.** Both detectors took the rate from `points[1].t − points[0].t`. 04-28-25 starts at 4 Hz, which shrank the deploy window to ±2 s and missed the opening. The deploy detector now uses the median dt near the transition; the exit detector is time-based.
+- **Push-off lead changed from 1.3 s to 1.0 s** before velD > 11 m/s. GPS push-off ran about 0.3 s ahead of the IMU on every jump; it now agrees within 0.15 s.
 
-With `r` the vector from the reference point O to the sensor I in body axes, `ω` the body rate and `α` its derivative:
+**IMU refinement** in [imu-event-detector.ts](../polar-visualizer/src/gps-viewer/imu-event-detector.ts):
+
+- Push-off: within ±1.5 s of the GPS value, the last drive sample (≥ 1.3 g) within 0.3 s before a held float (< 0.9 g for 0.4 s).
+- Line stretch: float (0.3 s-smoothed < 0.7 g) near the transition, load peak (0.5 s-smoothed ≥ 1.5 g) within 6 s, then the first |f| > 1.8 g within 2 s before the peak.
+- Runs once the in-app ESKF finishes, so it applies to new-firmware tracks (101 Hz with quaternions). Results replace the GPS estimates with `lineStretchSource` / `pushOffSource = 'imu'`. The GPS detectors remain the fallback.
+
+| Jump | Line stretch, GPS before → after | IMU | Push-off, GPS | IMU |
+|---|---|---|---|---|
+| pormenaz | 911.70 → 917.85 | 917.10 | 883.50 | 883.47 |
+| molaire head | 1245.10 → 1244.60 | 1244.13 | 1195.65 | 1195.77 |
+| 2026-11-03 | 615.90 | 615.66 | 563.70 | 563.83 |
+| 04-28-25 | 1562.90 → 1568.20 | 1567.60 | 1444.55 | 1444.58 |
+| 05-04-2025-1 | 688.50 → 694.52 | 694.00 | 584.12 | 584.02 |
+
+IMU line stretch matches the video/IMU labels on pormenaz (917.1) and molaire (1244.1). GPS line stretch stays 0.1–0.6 s late because it anchors on the load peak.
+
+**Not yet:** an IMU path for old-firmware tracks (13 Hz, no quaternions; needs a light parse with median sync and whole-second resolution), PC-toss detection from the gyro spike, and load-onset as a separate anchor.
+
+### 3. Lever-arm profile
+
+Measured with a ruler, in head/body axes (forward, right, down):
+
+| Segment | Forward | Right | Down | Notes |
+|---|---|---|---|---|
+| Sensor (back of head) → neck pivot | 0.08 m | 0 | 0.155 m | |
+| Neck pivot → riser attachment | 0.08 m | 0 | 0.21 m | 0.16–0.20 m when loaded |
+| Riser attachment → CG | −0.08 m* | 0 | 0.37 m | *standing posture only |
+
+- **Measurement posture:** head upright, body estimated for canopy flight. Under load the body settles lower in the harness and the risers sit about 5 cm higher.
+- **Riser → CG forward is posture-dependent.** −0.08 m is standing: risers on the front of the chest give a feet-forward tilt for landing. Seated under canopy the knees bend and the CG hangs directly under the attachment point, so forward ≈ 0 with no swing.
+- **Helmet mount rotation:** keep the current estimate from ground and flight data; it already looks right. More measurements are optional.
+- Defined once, used by the head-motion correction, rendering and the pendulum. Editable, and records whether each value is measured or estimated.
+- The ESKF needs `r` in **sensor** axes, so the helmet mount rotation (sensor axes → head axes) is applied from the existing estimate.
+- Each recording has 15–20 minutes of ground head-turning that can fit sensor → neck as a cross-check.
+
+### 4. Head-motion correction
+
+With `r` the arm from the sensor to the neck pivot in sensor axes, `ω` the head gyro rate and `R` the ESKF attitude:
 
 ```text
-v_O = v_I − R (ω × r)
-a_O = a_I − R (α × r + ω × (ω × r))
+v_neck = v_sensor − R (ω × r)
 ```
 
-- Applied to the ESKF output, after the filter.
-- Sensor → neck is exact with the head gyro. Neck → CG needs torso rate, which the head sensor does not measure.
-- Under canopy the riser attachment is close to the neck pivot, so referencing there needs only head rotation. This is where compensation pays off most.
-- The transferred 100 Hz velocity and acceleration can replace the 1 s smoothed GPS acceleration during deployment.
+1. Run the ESKF unchanged on the raw data. It is already consistent at the helmet.
+2. Evaluate `R (ω × r)` from the ESKF output at each GPS timestamp.
+3. Subtract it from the raw GPS velocity.
+4. Run the existing pipeline unchanged: SG smoothing (windows 21, 11, 7) and the 21-point least-squares slope in [gps-pipeline.ts](../polar-visualizer/src/gps/gps-pipeline.ts).
+
+Both filters are linear, so this equals subtracting the identically filtered correction from the smoothed velocity and acceleration. Subtracting an unfiltered correction from smoothed values would be wrong.
+
+- Nothing feeds back into the ESKF, so there is no loop.
+- Using the full head rate is exact for a rigid head on a fixed neck. It also holds during deployment, because head and body rotate together.
+- Clock sync matters: a 0.1 s error against a 0.3 s head movement leaves a visible remainder.
+- **Acceptance:** no change when the arm is zero; visibly steadier canopy under canopy flight on both jumps.
 
 ### 5. Modelled deployment swing
 
-The pilot's swing during and after opening comes from a pendulum model on every jump. A measured swing is never replayed.
+The pilot's swing during and after opening comes from a pendulum model on every jump.
 
-- **Starting point:** [deploy-pose.ts](../polar-visualizer/src/gps-viewer/deploy-pose.ts) already runs a damped, pitch-only pendulum from line stretch, driven by the canopy estimator's line direction and load (`PENDULUM_LENGTH_M` 1.0, `ZETA_DEPLOY` 0.4, `HANG_PITCH_DEG` 80).
+- **Starting point:** [deploy-pose.ts](../polar-visualizer/src/gps-viewer/deploy-pose.ts) already runs a damped, pitch-only pendulum from line stretch (`PENDULUM_LENGTH_M` 1.0, `ZETA_DEPLOY` 0.4, `HANG_PITCH_DEG` 80).
+- **Equivalent length from the mass model.** A swinging body behaves like a simple pendulum of length `(I/m + d²)/d`, with `d` the riser-to-CG distance and `I` the pitch inertia about the CG. The measured `d` ≈ 0.38 m and typical `I/m` of 0.16–0.27 m² give 0.8–1.1 m, a half-period of 0.9–1.05 s at 1 g. That matches the observed 0.9–1.2 s from load to max swing and the current 1.0 m constant. Compute it from the polar project's mass model instead of a hand-set constant.
 - **Per-jump inputs:** line-stretch time from step 2, airspeed and flight path at line stretch, wind from step 1, line direction and load from the canopy estimator.
-- **Parameters from the polar project:** pivot at the riser attachment, mass and inertia from the pilot mass model, damping, and optionally pilot aerodynamic drag during the swing.
-- **Calibration:** compare the model's `swing` series against the belly-derived torso pitch on Molaire, matching the timing and size of the first swing and the decay, not sample by sample. Re-check on the next jump that has both sensors.
-- **Head data during deployment** gives timing and a loose check on pitch. It does not give body twist, so twist is not rendered from head data.  
-Yes, you're. Observation earlier that the head and body sort of rotate together on deployment. Is spot on. 
-- **Possible extensions**, only if calibration shows the need: twist about the long axis, off-heading openings, a short turn before settling, riser-attachment geometry, and a two-body canopy-plus-pilot pendulum. The forward deployment sim in `src/sim/deploy-*.ts` is available for this.
+- **Calibration:** compare the model's swing against belly torso pitch and the video labels on molaire, matching the timing and size of the first swing and the decay. Re-check on future two-sensor jumps.
+- **Extensions, only if calibration shows the need:** bounded body twist tied to off-heading, a short turn before settling, riser geometry, and a two-body canopy-plus-pilot pendulum. The forward deployment sim in `src/sim/deploy-*.ts` is available for this.
 
 ### 6. Wind estimator
 
-- Parameterise wind by altitude, not time, so canopy turns constrain the low layers.
+Estimate wind the way a drone does: the difference between the air velocity the polar implies from the measured aerodynamic force and the GPS ground velocity.
 
-It's a good idea, but ultimately. Wouldn't quite work for us, so this works great for skydiving where. You have this horizontal layers of wind. They go up an altitude Base jumping is quite different though. Where the wind is usually dominated by the terrain So you have mountains and valley winds, a lot of lifting air coming up the mountains at the beginning and Horizontal wind At deployment and on landing. Really dominated by mechanical lift From the terrain So ultimately a spatial map. With terrain Would really. Help to parameterize the wind. But That is hard too, because we don't have any terrain maps or anything like that. To help make sense of things so Time trend is really. The best that we can do, and we sort of. Can do it the same way that a drone Senses the wind
-
-
-- Use ESKF head heading: mean head heading minus ground track gives crab angle directly. This needs a mount-yaw offset and robust handling of the pilot looking around.
-
-Yeah, I don't think that would work there sometimes when you're always looking off to the left, the whole jump. Because your landing's over there. And it has nothing to do with Your Yaw angle So the head you can consider it sort of in the same direction as the Airspeed, but not you cant Do a crab angle based on that. If you had a belly sensor all of the time, then we could do it like that Possibly Uh, but the wingsuit is flexible body and. The rigid wind techniques haven't worked in the past. Maybe when I build the sensor suit. With 15 Imus. Then we'll be able to tell a little bit better And maybe be able to build a sensor to Track the crabbing and the Yaw. 
-
-- For 10–20 smooth parameters, batch least squares with manual keyframe pins. A genetic optimizer is only worth it if the cost turns out non-smooth.
-- Prior art to draw on: the gradient-descent estimator in `wingsuit-kalman-filter/src/kalman.ts`, the manual keyframe system in `CloudBASE/app/assets/javascripts/charts/speedpage-wind.ts`, and the genetic optimizer in CloudBASE.
+- Parameterise wind as a smooth function of time, in three components including vertical.
+- Vertical wind shows as sink rate that differs from what the polar predicts. A constant offset looks like polar scale error, but lift that changes over time is distinctive.
+- Horizontal wind is observed through heading changes (turns), especially under canopy where airspeed is close to trim.
+- For 10–20 smooth parameters, batch least squares with manual keyframe pins. A genetic optimizer only if the cost turns out non-smooth.
+- Prior art: the gradient-descent estimator in `wingsuit-kalman-filter/src/kalman.ts`, the manual keyframe system in `CloudBASE/app/assets/javascripts/charts/speedpage-wind.ts`, and the genetic optimizer in CloudBASE.
 
 ## Subtleties
 
-- **The ESKF itself will not improve.** IMU and antenna are in the same device, so the filter is already consistent at the helmet. The gain is downstream: the pipeline stops treating helmet motion as pilot motion. This differs from the predecessor plan, which moved the filter's reference point and therefore had to change the GPS measurement model too.
-- **Do not subtract a sensor-to-CG lever arm using helmet gyro rates.** Head and torso are not one rigid body.
-- **Wind observability is thin.** Zero wind already explains every sample's three acceleration components exactly. The only redundancy is that (CL, CD) must lie on the polar, which is one scalar per sample. Along-track wind is confounded with mass, density and polar scale in straight flight, and crosswind is invisible to GPS plus polar.
-
-
-
-- **Wind alone will not cure the deployment spins.** When horizontal airspeed is small, heading from velocity is ill-conditioned whatever the wind. Carrying heading through that window on the gyro fixes it.
-In my other projects, uh, you can fix the deployments by adding a little bit of wind. The reason that this is the case is because we're using the GPS velocity to for the heading and the pitch. You know, we're so reliant on the GPS velocity. And. When the wind is strong it the airspeed differs significantly in direction. From the GPS speed. The wingsuit and canopy aligned to the airspeed. The swing under canopy. Can be enough to cancel out the. Airspeed on deployment when it's windy. And the ground speed actually does move backwards. Even though there is significant forward airspeed. So the polar project. Will render the canopy flying The other direction, and that's the source of the spins. So yes. Adding wind will fix the spins it always has. I'm sure you could do it with the gyro too. But once again, we have issues with head motion And rotation. Being confused with the. Body rotation. 
-- **Whole-second `$TIME` ambiguity affects both files.** The belly file needs the same `resolveWholeSecondSync` treatment as the head file before sub-second comparisons are trusted.
+- **The ESKF itself will not improve.** IMU and antenna are in the same device. The gain is downstream, where the pipeline stops treating helmet motion as pilot motion.
+- **Do not subtract a sensor-to-CG lever arm using helmet gyro rates.** Head and torso are not one rigid body, except during the deployment swing.
+- **Crosswind in straight flight is weakly observable.** Each sample gives one scalar constraint (lift and drag coefficients must lie on the polar), so horizontal wind relies on turns and on smoothness in time.
+- **A gyro heading hold is not a substitute for wind at deployment.** It would confuse head rotation with body rotation.
 
 ## Open questions
 
-1. **Video labels.** Which of jolt, rotation and load is bag-out, line stretch and opening shock on pormenaz and Molaire? Needed before any detector thresholds.
+None open. The four earlier questions (pormenaz timing, riser → CG asterisk, measurement posture, helmet mount) are answered in steps 2 and 3.
 
-Let me talk about the. Opening sequence so Line stretch comes slightly before opening shock and causes the opening shock Sometimes there is a slight delay if the. Canopy. Is sort of tightly packed. Or doesn't inflate it can hesitate slightly. And the Main force can come from as soon as it catches some air. Or sometimes immediately. As soon as it hits line stretch it catches air immediately and. You get the opening shock that causes the load and rotation. So in this Molaire it was sort of a Very light opening shock it was hard to see from the video and then. As soon as it inflated there was some twisting and the load Was the main thing that was visible in the data. I believe this is the main reason it's pretty hard to detect the exact timing is because it's not always the same every time. You always get. Opening shock and decelleration. Sometimes the shock is quite light, but deceleration always puts you. Feet to earth And that's why the sensor data is quite useful. I'll just go through and name all of the times from the video as closely as I can I'm using the Polar project (http://localhost:5173/gps?track=molaire/head/TRACK.CSV and SENSOR.CSV(same folder) and video bellyaoaedit0481-6000.mp4) for this. times are the bottom timeline from start of track data 
-molaire: 
-pilot chute grab(video): 20:42.3
-pilot chute release(video): 20:42.5
-Bridal Stretch (pin release(video)) 20:43.3
-line stretch (video): 20:44.0
-load (from head sensor)20:44.2 (beginning of pendulum swing)
-max swing (belly up)at 20:45.4 from sensor rotation then some body twists and a bit of an off heading 
+- **Saved captures:** URLs made with `lsOffset` to correct the old GPS line stretch (pormenaz used 5.5) are now about that much too late. Set `lsOffset` to 0; `pcLead` is unaffected.
 
-Pormenaz:
-This one had a very powerful flare So a lot of G's and climbed a lot before deployment So it was in sort of a 0G at the top of the climb When it Deployed and it was at very low airspeed So because of the low air speed There wasn't much force from The lines stretch. And maybe that's why it was hard to detect, I'm not sure. Anyways. It's pretty obvious from the sensor data When you get the line stretch and rotations
-edit-VID_20260919_114038_00_0745904-9606 
-video sync -880.49
-pilot chute release: 15:15.0
-line stretch: 15:16.1
-load: 15:16.4 begining of rotation
-max swing 15:17.3
+## Future work
 
-
-2. **Vertical wind.** Proposed: fix it at zero, since it cannot be told apart from polar error.
-
-Vertical wind is actually the strongest signal that we have. Lifting air is not ambiguous at all. all my wind estimation uses vertical As well as horizontal wind
-
-3. **Belly mount pitch offset.** Belly AoA reads 3.9° above the GPS-aero AoA on average. Is that a mount angle, wind, or the polar?
-As far as the Belly Mount offset goes It doesn't move around too much. I could see 4 degrees being a Pretty good guess.  Maybe a sensor on the sternum would be 4 degrees above the polar estimate. I expect all sections of the suit would have a slight offset in the AOA. Once we get all this stuff in, it might be nice to build another section that actually takes the belly mount As an actual sensor instead of just estimating it. But the thing is, it's pretty hard to jump with two sensors, and. I'm thinking about building a project with a whole bunch of IMU sensors all over the suit so we could know exactly what's going on. But for general purpose, being able to analyze jumps, we need to be able to estimate. Everything from the GPS and one sensor on the head. 
-
-4. **Lever arms.** Ruler measurements for sensor → neck pivot, neck pivot → riser attachment, and riser attachment → CG.
-ok here are the measurements:
-sensor(back of head)->neck
-forward: 8cm, right: 0cm, down: 15.5cm
-neck->riser
-forward: 8cm, right: 0cm, down: 21cm (16-20 when loaded)
-riser->CG
-forward: -8cm*, right: 0cm, down: 37cm
-
-5. **Manual overrides for deployment.** Which variable parts (off-heading, line twist, body twist) should be adjustable per jump by keyframe?
-
-I think we have a pretty good system already for the manual overrides for deployment Umm, right now we just have, uh, timing. Overrides. We already get the off heading pretty well from the GPS data because uh, if the parachute turns then it sort of flies in that direction. And you can tell. It's hard to disambiguate line twists from body twists. With only the head sensor, you know And sometimes you can deploy with your head. To one side. Even though you shouldn't. So the head sensor can't really be used for body twists, so we'll just uh. We could do some sort of. Body twisting if there's an off heading Just as sort of part of the simulation for the lever But I don't think we need a manual override for it And it shouldn't be more than, you know, 20, 30 degrees or something Or we could just do zero body twists for now. And then later when we add functionality to add the second sensor, we might add some body twist
-
-6. **More two-sensor jumps.** Are there others besides Molaire? One deployment is not enough to tune a model meant for all of them.
-
-It's true I. Need to record some more two sensor jumps I'll make sure they're both high speed sensor data and we can get some good data next time.
-
-7. **Belly firmware.** Can the belly unit record at the head unit's rate and with device quaternions on future jumps?
-Yes, we will make sure That everything is High rate The next time I record with two sensors. I recently did the ESKF on my fly site device(instead if the on device ekf). And it has a slightly different CSV and Bluetooth Output. So we might need to add support for this new firmware in the future If you really want the device quaternion
+- More two-sensor jumps, both at high rate with device quaternions.
+- Support for the new firmware that runs the ESKF on the device (different CSV and Bluetooth output).
+- Treating the belly unit as a real sensor in the model rather than a calibration source.
+- A sensor suit with about 15 IMUs to measure flex, yaw and crab directly.

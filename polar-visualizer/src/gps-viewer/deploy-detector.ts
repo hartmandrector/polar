@@ -5,7 +5,8 @@
  * Works on the full GPSPipelinePoint[] array (post-hoc, not streaming).
  *
  * Strategy:
- *   1. Find the deployment region (flight mode transitions to DEPLOY or CANOPY)
+ *   1. Find the deployment region (flight mode transitions to DEPLOY or CANOPY),
+ *      starting at the pre-deployment float so a hard flare is excluded
  *   2. Scan deceleration magnitude for opening shock spike
  *   3. Walk backward from peak to find onset (line stretch moment)
  *   4. Walk forward to find full inflation (airspeed stabilization)
@@ -22,6 +23,10 @@ export interface DeployDetectorConfig {
   minShockAccel: number
   /** Window [s] around flight mode deploy transition to search */
   searchWindow: number
+  /** Pre-deployment float: |a − g| below this [m/s²] */
+  floatAccel: number
+  /** How far from the deploy transition to look for the float [s] */
+  floatSearch: number
   /** Airspeed stabilization threshold [m/s per second] — below this = stable */
   airspeedStableRate: number
   /** Minimum samples of stable airspeed to confirm full inflation */
@@ -31,6 +36,8 @@ export interface DeployDetectorConfig {
 export const DEFAULT_DEPLOY_DETECTOR_CONFIG: DeployDetectorConfig = {
   minShockAccel: 8,          // ~0.8g decel above gravity (GPS limited to 2g)
   searchWindow: 10,          // ±10s around deploy transition
+  floatAccel: 5,             // ~0.5g: de-armed, near-ballistic
+  floatSearch: 3,
   airspeedStableRate: 1.0,   // <1 m/s² airspeed change rate = stable
   stableSampleCount: 10,     // ~0.5s at 20Hz
 }
@@ -54,6 +61,10 @@ export interface DeployEstimate {
   inflationDuration: number | null
   /** Confidence [0–1] */
   confidence: number
+  /** Index of the flight-mode deploy transition the search was anchored on */
+  transitionIndex: number
+  /** 'gps' = this detector; 'imu' = refined by imu-event-detector.ts */
+  lineStretchSource: 'gps' | 'imu'
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -115,12 +126,36 @@ export function detectDeployment(
 
   if (deployTransitionIdx < 0) return null
 
-  // Search window around the transition
-  const dt0 = points[1]?.processed.t - points[0]?.processed.t
-  const sampleRate = dt0 > 0 ? 1 / dt0 : 20
+  // Search window around the transition. Sample rate from the median spacing
+  // near the transition (the first samples of a track can be irregular).
+  const dts: number[] = []
+  for (let i = Math.max(1, deployTransitionIdx - 50); i < Math.min(points.length, deployTransitionIdx + 50); i++) {
+    dts.push(points[i].processed.t - points[i - 1].processed.t)
+  }
+  dts.sort((a, b) => a - b)
+  const medDt = dts[dts.length >> 1]
+  const sampleRate = medDt > 0 ? 1 / medDt : 20
   const windowSamples = Math.round(config.searchWindow * sampleRate)
-  const searchStart = Math.max(0, deployTransitionIdx - windowSamples)
   const searchEnd = Math.min(points.length - 1, deployTransitionIdx + windowSamples)
+
+  // Start the search at the pre-deployment float (pilot de-arms and goes
+  // near-ballistic; this is what trips the mode transition). A hard flare
+  // before the deployment always precedes the float and can out-pull a
+  // soft opening, so it must not be in the window. No float → ±window.
+  let searchStart = Math.max(0, deployTransitionIdx - windowSamples)
+  const tTrans = points[deployTransitionIdx].processed.t
+  let floatIdx = -1, floatDist = Infinity
+  for (let i = 0; i < points.length; i++) {
+    const d = Math.abs(points[i].processed.t - tTrans)
+    if (d <= config.floatSearch && d < floatDist && decelMagnitude(points[i].processed) < config.floatAccel) {
+      floatIdx = i
+      floatDist = d
+    }
+  }
+  if (floatIdx >= 0) {
+    while (floatIdx > searchStart && decelMagnitude(points[floatIdx - 1].processed) < config.floatAccel) floatIdx--
+    searchStart = floatIdx
+  }
 
   // ── Step 2: Find peak deceleration (opening shock) ─────────────────
   let peakDecel = 0
@@ -164,6 +199,8 @@ export function detectDeployment(
         fullInflationTime: null,
         inflationDuration: null,
         confidence: 0.4,
+        transitionIndex: deployTransitionIdx,
+        lineStretchSource: 'gps',
       }
     }
 
@@ -177,6 +214,8 @@ export function detectDeployment(
       fullInflationTime: null,
       inflationDuration: null,
       confidence: 0.15,
+      transitionIndex: deployTransitionIdx,
+      lineStretchSource: 'gps',
     }
   }
 
@@ -232,5 +271,7 @@ export function detectDeployment(
     fullInflationTime,
     inflationDuration,
     confidence: conf,
+    transitionIndex: deployTransitionIdx,
+    lineStretchSource: 'gps',
   }
 }

@@ -31,6 +31,8 @@ export interface ExitEstimate {
   pushOffTime: number
   /** Time of flying established [s] */
   flyingTime: number
+  /** 'gps' = this detector; 'imu' = refined by imu-event-detector.ts */
+  pushOffSource: 'gps' | 'imu'
 }
 
 /**
@@ -52,10 +54,13 @@ export function detectExit(points: GPSPipelinePoint[]): ExitEstimate | null {
 
   if (freefallIdx < 0) return null
 
-  // Step 2: Push-off = 1.3 seconds before the 11 m/s point
-  const dt = points.length > 1 ? points[1].processed.t - points[0].processed.t : 0.05
-  const sampleRate = dt > 0 ? 1 / dt : 20
-  const pushIdx = Math.max(0, freefallIdx - Math.round(1.3 * sampleRate))
+  // Step 2: Push-off (end of leg drive) = 1.0 s before the 11 m/s point —
+  // calibrated against the head-IMU leg-drive → float transition on 12 jumps
+  // (imu-event-detector.ts). By time: sample spacing at the start of a track
+  // can be irregular.
+  const pushT = points[freefallIdx].processed.t - 1.0
+  let pushIdx = freefallIdx
+  while (pushIdx > 0 && points[pushIdx - 1].processed.t >= pushT) pushIdx--
 
   // Step 3: Find first wingsuit (3) or freefall (4) frame for flying-established
   let flyingIdx = -1
@@ -91,5 +96,6 @@ export function detectExit(points: GPSPipelinePoint[]): ExitEstimate | null {
     settledIndex: settledIdx,
     pushOffTime: points[pushIdx].processed.t,
     flyingTime: points[flyingIdx].processed.t,
+    pushOffSource: 'gps',
   }
 }

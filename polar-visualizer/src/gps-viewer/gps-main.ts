@@ -5,6 +5,7 @@
  */
 
 import { processGPSFile, type PipelineResult } from '../gps/gps-pipeline'
+import { parseWindField, zeroWind } from '../gps/wind-model'
 import { buildSystemPolarTable, buildPolarEvaluatorFactory } from './gps-polar-table'
 import { GPSCharts } from './gps-charts'
 import { GPSReplay } from './gps-replay'
@@ -28,6 +29,7 @@ import { estimateCanopyBatch, type RollMethod } from './canopy-estimator'
 import { detectDeployment } from './deploy-detector'
 import { buildDeployReplayTimeline, type DeployReplayTimeline, type DeployTimelineOptions } from './deploy-replay'
 import { detectExit, type ExitEstimate } from './exit-detector'
+import { imuMagnitudes, refineDeployWithImu, refineExitWithImu, type ImuMagnitudes } from './imu-event-detector'
 import { fixOrientations } from './fix-orientations'
 import { defaultControls } from '../polar/aero-segment'
 import type { GPSPipelinePoint } from '../gps/types'
@@ -82,6 +84,7 @@ let result: PipelineResult | null = null
 let ekfResult: EKFRunnerResult | null = null
 let currentDeployTimeline: DeployReplayTimeline | null = null
 let cachedDeployDetection: ReturnType<typeof detectDeployment> = null
+let cachedExitEstimate: ExitEstimate | null = null
 let loadedTrackPath: string | null = null
 let loadedSensorPath: string | null = null
 /** Raw text of the loaded track (the in-app ESKF re-parses its GNSS velocities). */
@@ -103,6 +106,35 @@ function deployTimelineOptions(): DeployTimelineOptions {
     pcTossLead_s: lead > 0 ? lead : null,
   }
 }
+
+let imuMagCache: { src: PolarEskfResult; mags: ImuMagnitudes } | null = null
+
+/**
+ * Exit / line-stretch detection: GPS detectors, refined from the head IMU when
+ * the in-app ESKF has run (raw specific force on the pipeline clock).
+ */
+function detectFlightEvents(): void {
+  if (!result) return
+  let deploy = detectDeployment(result.points)
+  let exit = detectExit(result.points)
+  if (eskfResult && eskfResultEpochMs === result.startEpochMs) {
+    if (imuMagCache?.src !== eskfResult) {
+      imuMagCache = { src: eskfResult, mags: imuMagnitudes(eskfResult.tPipeline, eskfResult.rawAccelG) }
+    }
+    const mags = imuMagCache.mags
+    if (deploy) deploy = refineDeployWithImu(result.points, deploy, mags)
+    if (exit) exit = refineExitWithImu(result.points, exit, mags)
+  }
+  cachedDeployDetection = deploy
+  cachedExitEstimate = exit
+  if (deploy) {
+    console.log(`Deploy detected (${deploy.lineStretchSource}): lineStretch t=${deploy.lineStretchTime.toFixed(2)}s peak=${deploy.peakDecel.toFixed(1)}m/s² conf=${deploy.confidence.toFixed(2)}`)
+  }
+  if (exit) {
+    console.log(`Exit detected (${exit.pushOffSource}): pushOff t=${exit.pushOffTime.toFixed(2)}s, flying t=${exit.flyingTime.toFixed(2)}s (${(exit.flyingTime - exit.pushOffTime).toFixed(2)}s transition)`)
+  }
+}
+
 function recalcCanopy() {
   if (!result || !scene || !bodyScene) return
   const trimOffset = parseFloat(trimSlider.value)
@@ -127,7 +159,9 @@ function recalcCanopy() {
   currentDeployTimeline = deployTimeline
 
   // Re-fix orientations with updated canopy states
-  const exitEstimate = detectExit(result.points)
+  const exitEstimate = cachedExitEstimate
+  scene.setExitEstimate(exitEstimate)
+  bodyScene.setExitEstimate(exitEstimate)
   fixOrientations(result.points, {
     exitEstimate,
     deployTimeline,
@@ -204,12 +238,18 @@ async function loadFile(file: File) {
   // Build polar evaluator factory for per-point binary search AOA matching
   const polarEvaluatorFactory = buildPolarEvaluatorFactory()
 
+  // Wind from ?wind=N,E,D or ?wind=t@N,E,D;t@N,E,D ("from" convention, m/s, pipeline seconds)
+  const windParam = new URLSearchParams(window.location.search).get('wind')
+  const wind = windParam ? parseWindField(windParam) : null
+  if (windParam && !wind) console.warn(`Ignoring malformed wind param: ${windParam}`)
+
   // Run pipeline
   const t0 = performance.now()
   result = processGPSFile(text, {
     polarEvaluatorFactory,
     pilotMass: 77.5,
     sRef: 2.0,
+    wind: wind ?? zeroWind(),
   })
   loadedTrackText = text
   const elapsed = ((performance.now() - t0) / 1000).toFixed(2)
@@ -404,12 +444,9 @@ async function loadFile(file: File) {
   scene.setEKF(ekfResult.ekf)
   bodyScene.setEKF(ekfResult.ekf)
 
-  // ── Deployment detection (run first so canopy estimator can use phase info) ──
-  const deployDetection = detectDeployment(result.points)
-  cachedDeployDetection = deployDetection
-  if (deployDetection) {
-    console.log(`Deploy detected: lineStretch t=${deployDetection.lineStretchTime.toFixed(2)}s peak=${deployDetection.peakDecel.toFixed(1)}m/s² conf=${deployDetection.confidence.toFixed(2)}`)
-  }
+  // ── Deployment + exit detection (run first so canopy estimator can use phase info) ──
+  detectFlightEvents()
+  const deployDetection = cachedDeployDetection
 
   // ── Canopy estimation (use current UI control values) ──
   const canopyStates = estimateCanopyBatch(result.points, {
@@ -434,11 +471,8 @@ async function loadFile(file: File) {
   bodyScene.setDeployTimeline(deployTimeline)
   currentDeployTimeline = deployTimeline
 
-  // ── Exit detection (ground → flight transition) ──
-  const exitEstimate = detectExit(result.points)
-  if (exitEstimate) {
-    console.log(`Exit detected: pushOff t=${exitEstimate.pushOffTime.toFixed(2)}s, flying t=${exitEstimate.flyingTime.toFixed(2)}s (${(exitEstimate.flyingTime - exitEstimate.pushOffTime).toFixed(2)}s transition)`)
-  }
+  // ── Exit (ground → flight transition), detected above ──
+  const exitEstimate = cachedExitEstimate
   scene.setExitEstimate(exitEstimate)
   bodyScene.setExitEstimate(exitEstimate)
 
@@ -1157,6 +1191,8 @@ interface EskfSensorSource {
 }
 let eskfSensor: EskfSensorSource | null = null
 let eskfResult: PolarEskfResult | null = null
+/** Track (pipeline startEpochMs) the ESKF result belongs to. */
+let eskfResultEpochMs: number | null = null
 let eskfRunToken = 0
 /** Resolves once the ESKF triggered by the latest track/sensor load has finished (true = ESKF head ready). */
 let eskfPending: Promise<boolean> = Promise.resolve(false)
@@ -1279,6 +1315,7 @@ async function runEskfIfReady(): Promise<boolean> {
     })
     if (token !== eskfRunToken) return false
     eskfResult = r
+    eskfResultEpochMs = startEpochMs
     ;(window as unknown as { __polarEskf?: PolarEskfResult }).__polarEskf = r
     const { points, gpsStartIndex } = eskfToHeadSensorPoints(r)
     const offset = headSensorAutoOffset(points, gpsStartIndex, startEpochMs) ?? 0
@@ -1286,6 +1323,11 @@ async function runEskfIfReady(): Promise<boolean> {
     eskfSummary.textContent = formatEskfSummary(r) + (r.warnings.length ? ` · ⚠ ${r.warnings.join('; ')}` : '')
     eskfSyncInfo.textContent = `Sync: ${formatEskfSync(r)}`
     selectHeadSource('eskf')
+    // Refine exit / line-stretch timing from the raw IMU now that it is on the pipeline clock.
+    if (result?.startEpochMs === startEpochMs) {
+      detectFlightEvents()
+      recalcCanopy()
+    }
     return true
   } catch (e) {
     if (token !== eskfRunToken) return false
@@ -2239,7 +2281,7 @@ async function applyCaptureSession(state: CaptureSessionState) {
 ;(window as any).__applyCaptureSession = applyCaptureSession
 
 // ─── URL Param Auto-Configuration ───────────────────────────────────────────
-// Example: /gps?track=07-29-25/TRACK.CSV&sensor=07-29-25/fused.csv&trim=10&roll=blended&overlays=0&axis=none&kf=1
+// Example: /gps?track=07-29-25/TRACK.CSV&sensor=07-29-25/fused.csv&trim=10&roll=blended&overlays=0&axis=none&kf=1&wind=2,-1,0
 // Or full session: /gps?session=<base64 JSON>
 
 ;(async () => {
