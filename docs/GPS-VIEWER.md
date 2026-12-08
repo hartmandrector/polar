@@ -13,8 +13,10 @@ The GPS viewer bridges the gap between the theoretical aerodynamic model and rea
 - Per-segment force vectors (lift, drag, side force) with CP-adjusted arrow origins
 - Moment arcs (pitch, roll, yaw) from the segment model
 - Control inversion solver — estimates pilot inputs from measured angular accelerations
-- Head sensor fusion — quaternion overlay from FlySight fused IMU data
-- Deployment sequence rendering with slerped transitions
+- Head sensor fusion — quaternion overlay from FlySight fused IMU data, or the in-app ESKF run on raw `SENSOR.CSV`
+- Sensor compensation — head-motion (lever-arm) correction of GNSS velocity, IMU-refined exit and line-stretch timing (see [SENSOR-COMPENSATION-PLAN.md](SENSOR-COMPENSATION-PLAN.md))
+- Wind — 3-D time-varying wind field; airspeed = ground velocity + wind, from a selectable source (CloudBASE pull, filter or polar-fit estimate, URL)
+- Deployment sequence rendering with a GPS-driven pilot pendulum
 - Keyframe camera editor for video production
 - Automated PNG capture with full state serialization for Playwright
 
@@ -27,15 +29,23 @@ The primary input is a FlySight 2 CSV (`TRACK.CSV`) containing GNSS fixes:
 - North/east/down velocity components
 - Timestamps at 5–20 Hz
 
-Optional: fused sensor CSV (`SENSOR_fused_fusion.csv`) with IMU quaternions for head orientation overlay.
+Optional:
+- raw `SENSOR.CSV` beside the track — runs the in-app ESKF (head attitude, head-motion correction, IMU event timing);
+- fused sensor CSV (`SENSOR_fused_fusion.csv`) with IMU quaternions for the head overlay (older recordings);
+- a wind source (see [Wind](#wind)).
 
 ### Processing Stages
 
 ```
-TRACK.CSV → parse → smooth → derive rates → decompose forces → match AOA → solve controls
+TRACK.CSV ─(head-motion correction, once the ESKF has run)→ parse → smooth → wind → derive rates
+          → decompose forces → match AOA → solve controls
 ```
 
-1. **Parse & smooth.** Raw GPS positions and velocities are parsed and optionally smoothed to reduce GNSS noise.
+0. **Head-motion correction.** When the ESKF has run, `v_neck = v_sensor − R(ω × r)` is subtracted from the raw GNSS velocity *before* smoothing (`head-motion-correction.ts`, arm from `lever-arms.ts`), and the track is re-processed. Both filters are linear, so the derived accelerations are corrected consistently.
+
+1. **Parse & smooth.** Raw GPS positions and velocities are parsed and smoothed (SG windows 21, 11, 7; 21-point least-squares slope) to reduce GNSS noise.
+
+1b. **Wind.** The active `WindField` is evaluated per point and air-relative velocity is stored as `airN/airE/airD` beside the inertial `velN/velE/velD`. Aerodynamic quantities (AOA, the canopy lift/drag split, exit path pitch, deploy chain trailing direction) use air velocity; forces, positions and ground-speed charts stay inertial. Zero wind reproduces the previous output exactly.
 
 2. **Derive body rates.** Roll rate (p), pitch rate (q), yaw rate (r) are computed from the attitude time series. Angular accelerations (ṗ, q̇, ṙ) are derived numerically for the control solver.
 
@@ -162,7 +172,8 @@ The **Head model** selector picks the orientation source: **Fused CSV** (sensor_
 - Time base: `tPipeline = (tSensor·1000 + offsetMs − startEpochMs) / 1000`.
 - The replay runs in `eskf-worker.ts` (≈25–35 s for 20 min at 200 Hz), with progress, Cancel, and a cache of 2 results. `eskf-head-adapter.ts` converts the result to `HeadSensorPoint[]` at 50 Hz, using the fused-CSV export conventions and auto-alignment. The last result is exposed as `window.__polarEskf`.
 - Parity: `src/tests/eskf-parity.test.ts` compares against `src/tests/fixtures/dome-2026-11-21.eskf-ref.json`. The source CSVs are not committed; the test reads their paths from the fixture or from `ESKF_PARITY_SENSOR`/`ESKF_PARITY_TRACK`, and skips when they are absent.
-- Not in this stage: mounting/lever-arm compensation and magnetometer calibration. Old-firmware files without device quaternions fall back to a level + North seed, and the UI warns that heading is unreliable.
+- The ESKF itself is unchanged; its result feeds the **head-motion correction** (stage 0 above, arm from [lever-arms.ts](../polar-visualizer/src/gps-viewer/lever-arms.ts): sensor → neck pivot → riser → CG, measured/estimated flags, `standing`/`canopy` postures, 33.7° mount tilt) and **IMU event timing** (see [Anchors and Timing](#anchors-and-timing)). Nothing feeds back into the filter.
+- Not done: magnetometer calibration. Old-firmware files without device quaternions fall back to a level + North seed, and the UI warns that heading is unreliable; they get neither correction nor IMU timing.
 
 ### Auto-Load and Captures
 - When a track is loaded from `public/` (`?track=`, capture sessions), the viewer looks for `SENSOR.CSV` beside it. If that file declares device quaternions (checked from its first 64 KB), the ESKF runs automatically and its head is selected. Old-firmware files are skipped, so their fused CSV stays in use. Drag-and-dropped tracks have no folder, so nothing is auto-loaded.
@@ -181,7 +192,8 @@ The viewer handles the wingsuit → canopy transition with phase-aware rendering
 
 ### Anchors and Timing
 [deploy-replay.ts](../polar-visualizer/src/gps-viewer/deploy-replay.ts) builds `DeployAnchors`: `pcToss → bridleTaut → bagOut → lineStretch → maxAoa → snivelEnd → fullFlight`, each tagged `detected` / `estimated` / `manual`.
-- **Line stretch** is detected from the opening shock (GPS acceleration/airspeed only — no head IMU).
+- **Line stretch** is detected from the opening shock in the GPS speeds (`deploy-detector.ts`; the search starts at the pre-deployment float so a hard flare can't win, and the sample rate comes from the median dt near the transition).
+- **IMU refinement** (`imu-event-detector.ts`, after the ESKF runs): line stretch = first |f| > 1.8 g before the opening-load peak, after the last float; push-off = end of the leg drive. **The speeds decide, the IMU only refines:** the IMU may move the GPS line stretch by at most `MAX_LINE_STRETCH_SHIFT_S` (1.5 s), otherwise the GPS time is kept with a warning. Flares and low-g floats are not required. Anchors from this path are tagged `lineStretchSource` / `pushOffSource = 'imu'`.
 - **Pre-line-stretch anchors** are back-calculated: `lead = throw + container + chain length / (0.4·airspeed)`, clamped to 0.8–3 s (`PC_LEAD_MODEL`).
 - **Overrides** (Deploy timing inputs, URL `lsOffset` / `pcLead`): shift line stretch, or set the PC-toss lead directly.
 - `deployFraction` eases 0→1 from line stretch to snivel end.
@@ -189,7 +201,9 @@ The viewer handles the wingsuit → canopy transition with phase-aware rendering
 ### Pilot / Canopy Pose
 [deploy-pose.ts](../polar-visualizer/src/gps-viewer/deploy-pose.ts) precomputes the pose series (`timeline.pose`) read by `fix-orientations.ts` and both scenes:
 - **PC toss → line stretch:** wingsuit pose frozen at PC toss (aero angles are contaminated by PC/bridle drag).
-- **Line stretch →:** the pilot is a pitch-only damped pendulum, `θp'' = −ω² sin(θp − θline) − 2ζω θp'`. `θline` is the estimator's line direction (canopy θ + 80° hang), `ω² = |canopy normal accel| / L` (L = 1 m riser-hinge → CG, so the swing stiffens in the opening shock), ζ = 0.4 through full flight, easing to 0.15.
+- **Line stretch →:** the pilot is a damped pendulum in the canopy's symmetry plane, driven by the GPS specific force `f = a − g` (the pilot hangs along `f`; horizontal deceleration tilts it and starts the swing, vertical deceleration only stiffens it):
+  `Θ'' = −ω² sin(ρ − ρline) − 2ζω ρ'`, with `ρ = Θ − Φ` the pilot pitch relative to the canopy, `ρline` the pitch of `f` in canopy body axes, `Φ` the canopy's in-plane attitude and `ω² = clamp(|f|, 3, 40) / L`. `L` = 0.5 m, ζ = 0.2 until full flight easing to 0.3 (calibrated against the head IMU on six jumps: `scripts/deploy-swing-diag.ts`).
+- **Guards** against artifacts: canopy pitch rates above 3 rad/s carry the pilot rigidly with the canopy, and the swing is limited to 100° from the line, so the pilot can never loop. In steady flight the pilot hangs along `f` (about vertical).
 - The wingsuit→canopy pitch difference at line stretch seeds the swing; the roll/yaw remainder decays over 0.4 s.
 - The body-frame view's reference frame eases from the pilot to the canopy over 0.5 s, so the swing is the pilot rotating relative to the canopy frame.
 - `pt.fixed` (rates, solvers) is the frozen wingsuit pose blended to the canopy attitude over 0.5 s after line stretch.
@@ -214,6 +228,22 @@ The viewer handles the wingsuit → canopy transition with phase-aware rendering
 
 ### Roll Method Blend
 - Canopy roll blends from full transversal to coordinated turn over 2s after deployment end
+
+## Wind
+
+[wind-model.ts](../polar-visualizer/src/gps/wind-model.ts) defines `WindField`: a constant vector, keyframes (`interp` `ned` or `polar`, `outside` `hold` or `zero`, optional `epochMs` UTC anchor) or a continuous per-sample series. "From" convention: air = ground + wind, NED, positive `wD` = rising air (same as CloudBASE). Converters cover CloudBASE WindPoints (speed / direction / inclination), `kf-wind.csv` series and serialised fields (`parseWindFieldJSON`).
+
+The **Wind source** dropdown (sidebar, under Roll Method) fetches or computes the wind when selected:
+
+| Option | Behaviour |
+|---|---|
+| None | Zero wind |
+| URL (`?wind=`) | `N,E,D` or `t@N,E,D;…` from the URL |
+| CloudBASE (pull) | Live pull of `/trackwind/<id>` via the dev server (`/api/cloudbase-wind`, forwards the browser's CloudBASE cookie; `CLOUDBASE_URL` overrides `localhost:9000`). Cached as `cloudbase-wind.json`, used as the fallback |
+| Kalman filter (estimate) | `kf-wind.csv`; computed on demand by `scripts/kf-wind-export.ts` (wingsuit-kalman-filter, wingsuit phase only) |
+| Polar fit (estimate) | `polarfit-wind.json`; one constant per phase from `scripts/wind-diag.ts --export` |
+
+↻ re-pulls / re-estimates. Pull and estimate sources need a track served from `public/`. Changing the source re-runs the track (ESKF cached) and keeps the playhead; the status line shows the mean wind over the span the source covers. The selection is saved in capture sessions and as `windSource=` / `cbTrack=` URL params. The default stays `none` (or `url`) until we settle on one. Plan, diagnostics (`scripts/wind-diag.ts`) and findings: [WIND-ESTIMATOR.md](WIND-ESTIMATOR.md).
 
 ## Exit Pose (Ground → Flight)
 
@@ -253,6 +283,11 @@ The capture system serializes the complete viewer state into URL parameters for 
 | `axis` | `none` | Axis helper mode |
 | `kf` | `1` | Keyframe mode enabled (0/1) |
 | `keyframes` | `<base64>` | Full keyframe data as base64 JSON |
+| `head` / `eskfSensor` / `gpsShift` | `eskf` / `…/SENSOR.CSV` / `0` | Head source, ESKF sensor file, ESKF GPS shift |
+| `lsOffset` / `pcLead` | `0.5` / `1.8` | Deploy timing overrides |
+| `wind` / `windSource` / `cbTrack` | `2,-1,0` / `cloudbase` / `<uuid>` | Wind field and source |
+
+The complete, current list is in [url-parameters.md](../.github/skills/browser-dev/references/url-parameters.md).
 
 ### Capture Flow
 1. UI click → `buildCaptureSession()` reads all current state
@@ -279,6 +314,8 @@ The canopy estimator supports four roll methods:
 
 Default is `blended`, which gives accurate roll during deployment (when brakes are stowed and there's no differential brake force) and coordinated turn during normal canopy flight.
 
+**Windy turns:** `coordinated` / `blended` lean on the ground-referenced turn rate, which wind distorts (a turn into strong wind draws an off-centre acceleration circle, like a hard-iron magnetometer error). On 2026-11-23 at 22:19.5 this made the canopy reverse ~90° and snap back late in a 360. `aero` uses the aerodynamic normal force and avoids it — select it and re-run the ESKF. Whether `aero` (or wind-corrected non-aero methods) becomes the default is open in [WIND-ESTIMATOR.md](WIND-ESTIMATOR.md).
+
 ## Files
 
 | File | Purpose |
@@ -301,3 +338,13 @@ Default is `blended`, which gives accurate roll during deployment (when brakes a
 | `moment-inset.ts` | Moment breakdown mini-viewer |
 | `axis-helper.ts` | NED axis helper rendering |
 | `wse.ts` | Wind state estimation, AOA binary search |
+| `gps/wind-model.ts` | Wind field model, interpolation, CloudBASE / series / JSON converters |
+| `gps/sensor-csv.ts`, `gps/time-sync.ts` | Raw SENSOR.CSV parsing, `$TIME` sync with whole-second resolution |
+| `eskf-pipeline.ts`, `eskf-worker.ts`, `eskf-client.ts`, `eskf-head-adapter.ts` | In-app ESKF run, worker + cache, head adapter |
+| `head-motion-correction.ts` | Lever-arm correction of GNSS velocity from the ESKF |
+| `lever-arms.ts` | Sensor / neck / riser / CG geometry, postures |
+| `imu-event-detector.ts`, `exit-detector.ts` | IMU-refined line stretch / push-off; GPS exit detection |
+| `deploy-replay.ts`, `deploy-pose.ts`, `deploy-chain.ts`, `deploy-slider.ts` | Deploy anchors, pilot pendulum, PC/bridle/bag chain, slider |
+| `exit-pose.ts`, `fix-orientations.ts` | Exit pose, orientation post-processing |
+| `vite.config.ts` (`windSourcePlugin`) | Dev-server endpoints `/api/cloudbase-wind`, `/api/estimate-wind` |
+| `scripts/wind-diag.ts`, `scripts/kf-wind-export.ts`, `scripts/deploy-swing-diag.ts` | Wind diagnostics / polar-fit export, filter wind export, swing calibration |
