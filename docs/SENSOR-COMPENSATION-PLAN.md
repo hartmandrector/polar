@@ -154,7 +154,20 @@ IMU line stretch matches the video/IMU labels on pormenaz (917.1) and molaire (1
 
 **Not yet:** an IMU path for old-firmware tracks (13 Hz, no quaternions; needs a light parse with median sync and whole-second resolution), PC-toss detection from the gyro spike, and load-onset as a separate anchor.
 
-### 3. Lever-arm profile
+### 3. Lever-arm profile ✅
+
+Implemented in [lever-arms.ts](../polar-visualizer/src/gps-viewer/lever-arms.ts): segments with measured/estimated flags, `standing`/`canopy` postures, mount tilt (33.7° from the standing gravity reading), `neckToSensorArm()` in sensor axes for step 4 and `riserToCgDistance()` for step 5. No consumers yet — behaviour unchanged.
+
+**Ground cross-check.** Rigid-body fit of `Rᵀa = ([α]× + [ω]×²) r + b` on pre-exit ground head turns (GPS speed < 0.4 m/s, |ω| > 0.8 rad/s, Huber IRLS). Neck → sensor in sensor axes [right, up, back]:
+
+| Source | r (m) | \|r\| |
+|---|---|---|
+| Ruler + 33.7° tilt | [0.000, 0.085, 0.152] | 0.174 |
+| pormenaz (8829 samples) | [−0.004, 0.085, 0.180] | 0.199 |
+| 2026-11-03 (4487) | [−0.005, 0.064, 0.179] | 0.191 |
+| molaire head (2714) | [−0.013, 0.035, 0.162] | 0.166 |
+
+The ruler arm is confirmed to within ~3 cm; the fits put the pivot slightly lower/further back (fit picks up some torso motion). The ruler value is kept as the default.
 
 Measured with a ruler, in head/body axes (forward, right, down):
 
