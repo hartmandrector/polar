@@ -326,7 +326,6 @@ Findings:
      - 1157 s window: CloudBASE 6.4 m/s from 217° (rms 0.49), the fit 6.2 from 223° (rms 0.15). They agree.
      - 1154 s window, right after the LS + 6 s settle: the fit wanders to 10.5 from 355°, and CloudBASE's rms is 2.08 there, against 0.98 for zero wind. The swing is still in the data.
      - So the whole-segment canopy disagreement (156° vs 217°) comes from the first window. Canopy samples need a longer settle, a pendulum-aware model, or lower weight while the swing is still decaying.
-
    - **Wingsuit:** the constant fit agrees with CloudBASE in direction. CloudBASE scores better overall because it varies in time, which is the argument for keyframes and stage B.
    - **3 s windows are under-determined.** Horizontal and vertical wind trade off against each other.
      - Just after exit, CloudBASE has 1–2 m/s horizontal with +6–7 lift. The fit finds 8 m/s with +4–5.
@@ -334,10 +333,19 @@ Findings:
 
      Short windows need a smoothness and magnitude prior toward the segment solution; their raw rms cannot be trusted.
    - **Canopy:** the first CloudBASE canopy wind was a rough fit (rms 3.32, about the same as zero wind). The re-fitted one is above.
+7. **Super G (`public/2026-11-23`, CloudBASE track `29fdcba6…`, 8 WindPoints): a light-wind jump.** CloudBASE has 2.5–3.8 m/s of pure lift for about 4 s after exit, then about 0.5–1.5 m/s from 84°, rising to 3.6 m/s at the end.
+
+   | Segment | Fit | CloudBASE | Filter | Zero wind |
+   |---|---|---|---|---|
+   | Wingsuit, 1307–1320 s | 1.5 from 351°, D +1.5; rms 0.19 | 0.9 from 85°, D +0.8; rms 0.88 | 0.2 from 101°; rms 1.03 | rms 1.07 |
+   | Canopy, 1329–1346 s | 2.6 from 73°; rms 1.83 | 1.3 from 84°; rms 1.92 | (no canopy model); rms 5.96 | rms 2.15 |
+
+   - On a calm day all the sources are within about 1 m/s of zero, and the wingsuit residual is small for every one of them. The free 3 s window fits jump to 10–17 m/s. That confirms the windows need priors.
+   - **The 22:19.5 turn (windows 1336–1340 s) keeps a residual of about 1.4–2.3 m/s with every wind source**, including the best constant wind (1.42) and CloudBASE (2.1–2.3). The quasi-steady canopy polar can't explain that turn whatever the wind. Wind correction alone won't remove the artifact there. `roll=aero` (§7) is the fix that worked, and stage A should down-weight steep-turn samples.
 
 ## 10. Open questions
 
-1. The Dome now has CloudBASE ground truth for both the wingsuit and canopy phases (§9.1 finding 6). Are there other tracks with saved CloudBASE winds?
+1. Two tracks now have CloudBASE ground truth: the Dome (wingsuit and canopy, a windy day) and Super G (a calm day). See §9.1 findings 6–7. Are there other tracks with saved CloudBASE winds?
 2. Is a dirty-coefficient fit acceptable inside the estimator (§5), or should dirty be fixed per mode?
 3. Vertical wind: W0 finds lift (+wD) on every wingsuit segment, and CloudBASE agrees on the Dome. Should it be fitted with a prior that decays away from terrain, or as a free per-segment parameter?
 4. Is the speed-vs-direction dip from N/E/D interpolation acceptable (§4)?
