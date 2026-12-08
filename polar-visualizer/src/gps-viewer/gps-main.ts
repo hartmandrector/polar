@@ -6,7 +6,7 @@
 
 import { processGPSFile, processGNSSData, type PipelineConfig, type PipelineResult } from '../gps/gps-pipeline'
 import { parseTrackCSV } from '../gps/track-parser'
-import { parseWindField, zeroWind, windAt, windFieldKind, windToPolar, windFieldFromCloudbase, parseWindSeriesCSV, type WindField } from '../gps/wind-model'
+import { parseWindField, parseWindFieldJSON, zeroWind, windAt, windFieldKind, windToPolar, parseWindSeriesCSV, type WindField } from '../gps/wind-model'
 import { buildSystemPolarTable, buildPolarEvaluatorFactory } from './gps-polar-table'
 import { GPSCharts } from './gps-charts'
 import { GPSReplay } from './gps-replay'
@@ -185,37 +185,115 @@ deployPcLeadInput.addEventListener('change', recalcCanopy)
 
 // ─── Wind Source ────────────────────────────────────────────────────────────
 
-type WindSource = 'none' | 'url' | 'cloudbase' | 'filter'
-const WIND_SOURCES: WindSource[] = ['none', 'url', 'cloudbase', 'filter']
+type WindSource = 'none' | 'url' | 'cloudbase' | 'filter' | 'polarfit'
+const WIND_SOURCES: WindSource[] = ['none', 'url', 'cloudbase', 'filter', 'polarfit']
 const isWindSource = (v: string | null | undefined): v is WindSource => WIND_SOURCES.includes(v as WindSource)
 const windSourceSelect = document.getElementById('wind-source-select') as HTMLSelectElement
+const windSourceRefresh = document.getElementById('wind-source-refresh') as HTMLButtonElement
+const cbTrackInput = document.getElementById('cloudbase-track-id') as HTMLInputElement
 const windSourceStatus = document.getElementById('wind-source-status')!
 /** Text for the 'url' source (?wind= or a capture session's windParam) */
 let windParamText: string | null = new URLSearchParams(window.location.search).get('wind')
 /** Wind field the next pipeline run uses */
 let activeWind: WindField | null = null
-const windFileCache = new Map<string, WindField | null>()
+/** Where activeWind came from (status line), or why the selected source failed */
+let windNote = ''
+let windError: string | null = null
+/** Pulled / estimated winds this session, keyed by source|track|cloudbase id */
+const windMemo = new Map<string, { field: WindField; note: string }>()
+/** Next resolve skips caches: re-pull CloudBASE, re-run estimates (↻) */
+let windForce = false
 windSourceSelect.value = windParamText ? 'url' : 'none'
+cbTrackInput.value = new URLSearchParams(window.location.search).get('cbTrack') ?? ''
 
-async function loadWindFile(folder: string, source: 'cloudbase' | 'filter'): Promise<WindField | null> {
-  const path = `${folder}/${source === 'cloudbase' ? 'cloudbase-wind.json' : 'kf-wind.csv'}`
-  if (windFileCache.has(path)) return windFileCache.get(path)!
-  let field: WindField | null = null
-  const served = await fetchServedBlob(path)
-  if (served) {
-    try {
-      const text = await served.blob.text()
-      field = source === 'cloudbase' ? windFieldFromCloudbase(JSON.parse(text).winddata ?? []) : parseWindSeriesCSV(text)
-    } catch (e) {
-      console.warn(`Wind: failed to parse /${path}`, e)
-    }
+const CB_ID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+const cbTrackId = (): string | null => cbTrackInput.value.match(CB_ID_RE)?.[0] ?? null
+const ESTIMATE_FILES = { filter: 'kf-wind.csv', polarfit: 'polarfit-wind.json' } as const
+
+/** A file served from public/ (no browser cache: estimates rewrite these), or null */
+async function readServedText(path: string): Promise<string | null> {
+  try {
+    const resp = await fetch(`/${path}`, { cache: 'no-store' })
+    if (!resp.ok || (resp.headers.get('content-type') || '').includes('html')) return null
+    return await resp.text()
+  } catch {
+    return null
   }
-  windFileCache.set(path, field)
-  return field
 }
 
-/** Mean wind over [t0, t1] pipeline seconds (for the status line) */
+async function apiError(resp: Response): Promise<string> {
+  try { return (await resp.json()).error ?? `HTTP ${resp.status}` } catch { return `HTTP ${resp.status}` }
+}
+
+/**
+ * Resolve a pulled or estimated source for the served track `track` (<folder>/<file>).
+ * CloudBASE is pulled live (falls back to the cached cloudbase-wind.json);
+ * estimates use the cached file beside the track unless forced, else run on the dev server.
+ */
+async function resolveRemoteWind(source: 'cloudbase' | 'filter' | 'polarfit', track: string, force: boolean): Promise<{ field: WindField | null; note: string }> {
+  const folder = track.substring(0, track.lastIndexOf('/'))
+  if (source === 'cloudbase') {
+    const cachedText = await readServedText(`${folder}/cloudbase-wind.json`)
+    let id = cbTrackId()
+    if (!id && cachedText) {
+      try { id = JSON.parse(cachedText).trackwind_id ?? null } catch { /* unreadable cache */ }
+      if (id) cbTrackInput.value = id
+    }
+    let pullError = id ? '' : 'enter the CloudBASE track ID'
+    if (id) {
+      windSourceStatus.textContent = 'Pulling wind from CloudBASE…'
+      try {
+        const resp = await fetch(`/api/cloudbase-wind?folder=${encodeURIComponent(folder)}&id=${id}`, { cache: 'no-store' })
+        if (resp.ok) {
+          const field = parseWindFieldJSON(await resp.text())
+          if (field) return { field, note: `pulled from CloudBASE ${id.slice(0, 8)}…` }
+          pullError = 'CloudBASE wind has no usable points'
+        } else {
+          pullError = await apiError(resp)
+        }
+      } catch (e) {
+        pullError = `pull failed: ${e instanceof Error ? e.message : String(e)}`
+      }
+    }
+    const cached = cachedText ? parseWindFieldJSON(cachedText) : null
+    if (cached) return { field: cached, note: `cached cloudbase-wind.json (${pullError})` }
+    return { field: null, note: `CloudBASE: ${pullError}` }
+  }
+
+  const file = ESTIMATE_FILES[source]
+  const parse = (text: string) => source === 'filter' ? parseWindSeriesCSV(text) : parseWindFieldJSON(text)
+  if (!force) {
+    const cachedText = await readServedText(`${folder}/${file}`)
+    const cached = cachedText ? parse(cachedText) : null
+    if (cached) return { field: cached, note: `cached ${file}` }
+  }
+  windSourceStatus.textContent = `Estimating wind (${source === 'filter' ? 'Kalman filter' : 'polar fit'}) on the dev server… ~10 s (longer while the ESKF runs)`
+  try {
+    const resp = await fetch('/api/estimate-wind', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ track, method: source }),
+    })
+    if (!resp.ok) return { field: null, note: await apiError(resp) }
+    const field = parse(await resp.text())
+    return field ? { field, note: `estimated ${new Date().toLocaleTimeString()} → ${file}` } : { field: null, note: `${file}: unreadable estimate` }
+  } catch (e) {
+    return { field: null, note: `estimate failed: ${e instanceof Error ? e.message : String(e)}` }
+  }
+}
+
+/**
+ * Mean wind for the status line, over [t0, t1] pipeline seconds clipped to the
+ * span the source defines (a jump is a short part of a long recording).
+ */
 function describeWind(field: WindField, t0: number, t1: number, startEpochMs: number): string {
+  if ('kind' in field) {
+    const ts = field.kind === 'continuous' ? field.t : field.keyframes.map(k => k.t)
+    if (ts.length > 0) {
+      const shift = field.epochMs != null ? (field.epochMs - startEpochMs) / 1000 : 0
+      t0 = Math.max(t0, ts[0] + shift)
+      t1 = Math.min(t1, ts[ts.length - 1] + shift)
+    }
+  }
+  if (!(t1 >= t0)) return 'no overlap with this track'
   let n = 0, wN = 0, wE = 0, wD = 0
   for (let t = t0; t <= t1; t += 0.5, n++) {
     const w = windAt(field, t, startEpochMs)
@@ -225,32 +303,63 @@ function describeWind(field: WindField, t0: number, t1: number, startEpochMs: nu
   const kind = windFieldKind(field)
   const size = kind === 'keyframes' && 'keyframes' in field ? `${field.keyframes.length} keyframes`
     : kind === 'continuous' && 'kind' in field && field.kind === 'continuous' ? `${field.t.length} samples` : 'constant'
-  return `${size} · mean ${Math.hypot(wN / n, wE / n).toFixed(1)} m/s from ${p.dir_deg.toFixed(0)}°, vertical ${(wD / n >= 0 ? '+' : '')}${(wD / n).toFixed(1)} m/s (+ = lift)`
+  return `${size} over ${(t1 - t0).toFixed(0)} s · mean ${Math.hypot(wN / n, wE / n).toFixed(1)} m/s from ${p.dir_deg.toFixed(0)}°, vertical ${(wD / n >= 0 ? '+' : '')}${(wD / n).toFixed(1)} m/s (+ = lift)`
 }
 
 /**
- * Enable the sources available for the track folder and resolve the selected one
- * into activeWind. An unavailable selection falls back to zero wind (and says so).
+ * Resolve the selected wind source into activeWind before a pipeline run.
+ * CloudBASE is pulled and the estimates are computed when needed (memoised per
+ * track for re-runs). A failed source falls back to zero wind and says why.
  */
-async function prepareWind(folder: string | null): Promise<void> {
+async function prepareWind(track: string | null): Promise<void> {
+  const served = !!track && track.includes('/')
   const urlWind = windParamText ? parseWindField(windParamText) : null
   if (windParamText && !urlWind) console.warn(`Ignoring malformed wind param: ${windParamText}`)
-  const files = {
-    cloudbase: folder ? await loadWindFile(folder, 'cloudbase') : null,
-    filter: folder ? await loadWindFile(folder, 'filter') : null,
+  for (const opt of Array.from(windSourceSelect.options)) {
+    opt.disabled = opt.value === 'url' ? !urlWind : (opt.value !== 'none' && !served)
   }
-  const available: Record<WindSource, WindField | null> = { none: zeroWind(), url: urlWind, ...files }
-  for (const opt of Array.from(windSourceSelect.options)) opt.disabled = !available[opt.value as WindSource]
   const wanted = windSourceSelect.value as WindSource
-  activeWind = available[wanted]
-  windSourceStatus.textContent = activeWind ? '' : `${wanted}: not available for this track — zero wind`
+  cbTrackInput.style.display = wanted === 'cloudbase' ? '' : 'none'
+  const force = windForce
+  windForce = false
+  windError = null
+  windNote = ''
+  activeWind = null
+  if (wanted === 'none') activeWind = zeroWind()
+  else if (wanted === 'url') {
+    activeWind = urlWind
+    windNote = '?wind='
+    if (!urlWind) windError = 'URL: no valid ?wind= value'
+  } else if (!served) {
+    windError = `${wanted}: needs a track served from public/ (not drag-and-drop)`
+  } else {
+    const key = `${wanted}|${track}|${wanted === 'cloudbase' ? cbTrackId() ?? '' : ''}`
+    let hit = force ? undefined : windMemo.get(key)
+    if (!hit) {
+      windSourceSelect.disabled = windSourceRefresh.disabled = cbTrackInput.disabled = true
+      try {
+        const r = await resolveRemoteWind(wanted, track!, force)
+        if (r.field) {
+          hit = { field: r.field, note: r.note }
+          // memoise under the id that was actually used (the input may have been filled from the cache)
+          windMemo.set(`${wanted}|${track}|${wanted === 'cloudbase' ? cbTrackId() ?? '' : ''}`, hit)
+        } else {
+          windError = r.note
+        }
+      } finally {
+        windSourceSelect.disabled = windSourceRefresh.disabled = cbTrackInput.disabled = false
+      }
+    }
+    if (hit) { activeWind = hit.field; windNote = hit.note }
+  }
   if (!activeWind) activeWind = zeroWind()
+  windSourceStatus.textContent = windError ? `${windError} — zero wind` : ''
 }
 
 /** Status line once the pipeline has run (needs the pipeline time base) */
 function updateWindStatus(): void {
-  if (!result || !activeWind || windSourceSelect.value === 'none' || windSourceStatus.textContent) return
-  windSourceStatus.textContent = describeWind(activeWind, 0, result.duration, result.startEpochMs)
+  if (!result || !activeWind || windError || windSourceSelect.value === 'none') return
+  windSourceStatus.textContent = `${windNote} · ${describeWind(activeWind, 0, result.duration, result.startEpochMs)}`
 }
 
 /** Re-run the whole track with the selected wind, keeping the playhead */
@@ -264,7 +373,17 @@ async function reloadWithWind(): Promise<void> {
   scrubber.dispatchEvent(new Event('input'))
 }
 
-windSourceSelect.addEventListener('change', () => { void reloadWithWind() })
+windSourceSelect.addEventListener('change', () => {
+  // Selecting CloudBASE pulls fresh (the wind may have been edited there); estimates reuse their cache
+  if (windSourceSelect.value === 'cloudbase') for (const k of windMemo.keys()) if (k.startsWith('cloudbase|')) windMemo.delete(k)
+  void reloadWithWind()
+})
+windSourceRefresh.addEventListener('click', () => {
+  if (windSourceSelect.value === 'none' || windSourceSelect.value === 'url') return
+  windForce = true
+  void reloadWithWind()
+})
+cbTrackInput.addEventListener('change', () => { if (windSourceSelect.value === 'cloudbase') void reloadWithWind() })
 
 // ─── Drop Zone ──────────────────────────────────────────────────────────────
 
@@ -325,8 +444,8 @@ async function loadFile(file: File) {
   // Build polar evaluator factory for per-point binary search AOA matching
   const polarEvaluatorFactory = buildPolarEvaluatorFactory()
 
-  // Wind from the wind-source selector (?wind= text, or files beside the track)
-  await prepareWind(getTrackFolder())
+  // Wind from the wind-source selector (?wind=, CloudBASE pull, or an estimate)
+  await prepareWind(loadedTrackPath)
 
   // Run pipeline
   const t0 = performance.now()
@@ -2277,6 +2396,7 @@ function buildCaptureSession(): CaptureSessionState | null {
     deployPcLead: parseFloat(deployPcLeadInput.value) || 0,
     windSource: windSourceSelect.value,
     windParam: windParamText,
+    cbTrackId: cbTrackId(),
     keyframeEnabled: kfEnabled.checked,
     keyframes: (() => {
       // Stamp current video offset so share URLs / captures carry it.
@@ -2339,6 +2459,7 @@ async function loadSensorFromURL(sensorPath: string, offsetOverride?: number) {
 async function applyCaptureSession(state: CaptureSessionState) {
   // Wind is applied in the pipeline, so it must be selected before the track loads
   if (state.windParam !== undefined) windParamText = state.windParam
+  if (state.cbTrackId !== undefined) cbTrackInput.value = state.cbTrackId ?? ''
   windSourceSelect.value = isWindSource(state.windSource) ? state.windSource : (windParamText ? 'url' : 'none')
 
   // Load track (awaits full pipeline); the ESKF starts from the SENSOR.CSV beside it
@@ -2409,7 +2530,7 @@ async function applyCaptureSession(state: CaptureSessionState) {
 
 // ─── URL Param Auto-Configuration ───────────────────────────────────────────
 // Example: /gps?track=07-29-25/TRACK.CSV&sensor=07-29-25/fused.csv&trim=10&roll=blended&overlays=0&axis=none&kf=1&wind=2,-1,0
-// windSource=none|url|cloudbase|filter picks the wind (default: url if wind= is given, else none)
+// windSource=none|url|cloudbase|filter|polarfit picks the wind (default: url if wind= is given, else none); cbTrack=<CloudBASE track id>
 // Or full session: /gps?session=<base64 JSON>
 
 ;(async () => {

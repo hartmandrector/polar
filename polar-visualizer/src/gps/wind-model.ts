@@ -238,6 +238,32 @@ export function parseWindSeriesCSV(text: string): WindContinuous | null {
 }
 
 /**
+ * Wind field from JSON text: a CloudBASE /trackwind response ({ winddata: [...] }),
+ * a serialised WindKeyframes ({ kind: 'keyframes', keyframes: [{t, wN, wE, wD}], ... },
+ * e.g. scripts/wind-diag.ts --export) or a constant { wN, wE, wD }. Null if unrecognised.
+ */
+export function parseWindFieldJSON(text: string): WindField | null {
+  let o: any;
+  try { o = JSON.parse(text); } catch { return null; }
+  if (!o || typeof o !== 'object') return null;
+  if (Array.isArray(o.winddata)) return windFieldFromCloudbase(o.winddata);
+  const finite = (...v: unknown[]) => v.every(x => typeof x === 'number' && Number.isFinite(x));
+  if (o.kind === 'keyframes' && Array.isArray(o.keyframes)) {
+    const keys: WindKeyframe[] = o.keyframes
+      .filter((k: any) => k && finite(k.t, k.wN, k.wE, k.wD))
+      .map((k: any) => ({ t: k.t, wN: k.wN, wE: k.wE, wD: k.wD, ...(k.locked ? { locked: true } : {}), ...(k.source ? { source: k.source } : {}) }));
+    if (keys.length === 0) return null;
+    return keyframeWind(keys, {
+      ...(o.interp === 'polar' || o.interp === 'ned' ? { interp: o.interp } : {}),
+      ...(o.outside === 'zero' || o.outside === 'hold' ? { outside: o.outside } : {}),
+      ...(finite(o.epochMs) ? { epochMs: o.epochMs } : {}),
+    });
+  }
+  if (finite(o.wN, o.wE)) return { wN: o.wN, wE: o.wE, wD: finite(o.wD) ? o.wD : 0 };
+  return null;
+}
+
+/**
  * Parse a wind field from text (e.g. a URL param).
  *   "N,E,D"                      constant wind (D optional)
  *   "t@N,E,D;t@N,E,D;..."        keyframes at pipeline times t (s)

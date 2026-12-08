@@ -129,7 +129,21 @@ The **continuous stage-A estimate** is stored as a per-sample `Float64Array ×3`
 - Fields can be anchored with `epochMs`. `windAt(field, t, startEpochMs)` shifts pipeline time onto the field's clock, so a file exported for one trim of the track works on any other.
 - Converters: `windToPolar`/`windFromPolar`, `windFieldFromCloudbase`/`windFieldToCloudbase` (CloudBASE `/trackwind` → polar interp, zero outside, matching CloudBASE), `parseWindSeriesCSV` (`epoch_ms,wN,wE,wD`, e.g. `scripts/kf-wind-export.ts` output → continuous).
 
-**Viewer wind source** (sidebar, under Roll Method): `None` / `URL (?wind=)` / `CloudBASE (cloudbase-wind.json)` / `Kalman filter (kf-wind.csv)`. The files are looked up beside the track; missing ones are disabled. Changing the source re-runs the whole track (ESKF results are cached) and keeps the playhead. The selection is stored in capture sessions (`windSource`, `windParam`) and as the `windSource=` URL param. The default is unchanged: `url` when `?wind=` is given, otherwise `none`. Our own estimate becomes another option in W3/W4.
+**Viewer wind source** (sidebar, under Roll Method). Selecting a source fetches or computes the wind; it does not just read files that happen to exist:
+
+| Option | What selecting it does |
+|---|---|
+| `None` | Zero wind |
+| `URL (?wind=)` | The `?wind=` param (disabled without one) |
+| `CloudBASE (pull)` | Pulls `/trackwind/<id>` live from CloudBASE via the dev server (`GET /api/cloudbase-wind`, forwarding the browser's cookies, so being signed in to CloudBASE in the same browser is enough; `CLOUDBASE_URL` overrides `http://localhost:9000`). Writes `cloudbase-wind.json` beside the track and falls back to it when the pull fails. The track id comes from the input under the dropdown, the `cbTrack=` param, or the cached file's `trackwind_id`. Every selection re-pulls (the wind may have been edited in CloudBASE) |
+| `Kalman filter (estimate)` | `kf-wind.csv` beside the track; if missing, `POST /api/estimate-wind` runs `scripts/kf-wind-export.ts` (wingsuit-kalman-filter at `KF_SRC`) |
+| `Polar fit, constant per phase (estimate)` | `polarfit-wind.json`; if missing, runs `scripts/wind-diag.ts --export` (the W0 constant-per-phase fit as keyframes) |
+
+↻ re-pulls / re-estimates, ignoring the caches. The estimates take ~10 s alone, longer while the browser runs the ESKF. Results are memoised per source and track for the session. A failed source falls back to zero wind and the status line says why; the status line otherwise shows the source and the mean wind over the span it covers.
+
+The pull and estimate sources need a track served from `public/` (not drag-and-drop). Changing the source re-runs the whole track (ESKF results are cached) and keeps the playhead. The selection is stored in capture sessions (`windSource`, `windParam`, `cbTrackId`) and as the `windSource=` / `cbTrack=` URL params.
+
+The default is unchanged (`url` when `?wind=` is given, otherwise `none`) and stays undecided until we have experimented. Our own estimator (W3/W4) becomes further options.
 
 ## 5. Pipeline order
 
@@ -264,7 +278,7 @@ A new `.chart-row` in `gps.html`, wired in `gps-main.ts`.
 | Phase | Content | Acceptance |
 |---|---|---|
 | W0 ✅ | Diagnostics script `scripts/wind-diag.ts`: the residual landscape against a constant wind grid per mode, on fixtures | See §9.1 |
-| W1 ✅ | Data model (§4), polar ↔ NED conversion, `kind` on `WindField`, session persistence, wind-source dropdown (none / URL / CloudBASE / filter) | tsc; existing `?wind=` behaviour unchanged |
+| W1 ✅ | Data model (§4), polar ↔ NED conversion, `kind` on `WindField`, session persistence, wind-source dropdown (none / URL / CloudBASE live pull / filter and polar-fit estimates run on demand by the dev server) | tsc; existing `?wind=` behaviour unchanged; pull, estimate, ↻ and fallback checked in the browser on 2026-11-23 |
 | W2 | Mode-aware residual and polar tables (§6.1) | Unit test: synthetic track with a known wind is recovered to within 0.5 m/s |
 | W3 | Stage A continuous estimator in a worker, with confidence (§6.2) | Dome 2026-11-22 and 2026-11-23 turns re-centre. Calm jumps stay close to 0. |
 | W4 | Sidebar Wind section, readout and chart; wind-adjusted dataset on the speed polar | Visual check in the browser |

@@ -16,6 +16,11 @@
  * Usage (from polar-visualizer/):
  *   npx tsx scripts/wind-diag.ts [jumpId ...]
  * Output: terminal summary + scripts/results/wind-diag.html
+ *
+ * Estimate mode (used by the GPS viewer's "Polar fit" wind source via /api/estimate-wind):
+ *   npx tsx scripts/wind-diag.ts --export <folder>/<TRACK.CSV>
+ * writes public/<folder>/polarfit-wind.json: the constant per-segment fit as
+ * hold-at-ends keyframes (wingsuit start/end, canopy start/end), epoch-anchored.
  */
 
 import * as fs from 'fs'
@@ -33,7 +38,7 @@ import { sweepSegments } from '../src/ui/chart-data.ts'
 const PUBLIC = path.resolve(import.meta.dirname, '../public')
 const OUT = path.resolve(import.meta.dirname, 'results/wind-diag.html')
 
-interface Jump { id: string; dir: string }
+interface Jump { id: string; dir: string; track?: string }
 const JUMPS: Jump[] = [
   { id: 'dome-2026-11-21', dir: '2026-11-22' },
   { id: '2026-11-22', dir: '2026-11-23' },
@@ -269,7 +274,7 @@ interface SegResult {
   ext: { name: string; cost: number; mean: [number, number, number]; ss: { x: number; y: number }[] }[]
 }
 interface JumpResult {
-  id: string; segs: SegResult[]
+  id: string; segs: SegResult[]; startEpochMs: number
   windows: { t: number; wN: number; wE: number; c: number; c0: number; turn: number }[]
   cbCompare: { mode: string; t: number; fit: number[]; cFit: number; ext: { name: string; w: number[]; c: number }[]; c0: number }[]
 }
@@ -286,7 +291,7 @@ const CP_FIELD = buildField('canopy', cpCurves, 0, 30, -10, 30, 0.05)
 console.log(`  fields built in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
 
 function analyse(j: Jump): JumpResult | null {
-  const trackPath = path.join(PUBLIC, j.dir, 'TRACK.CSV')
+  const trackPath = path.join(PUBLIC, j.dir, j.track ?? 'TRACK.CSV')
   if (!fs.existsSync(trackPath)) { console.log(`${j.id}: no TRACK.CSV`); return null }
   const pipe = quiet(() => processGPSFile(fs.readFileSync(trackPath, 'utf8')))
   const pts = pipe.points
@@ -342,7 +347,26 @@ function analyse(j: Jump): JumpResult | null {
       }
     }
   }
-  return { id: j.id, segs, windows, cbCompare }
+  return { id: j.id, segs, windows, cbCompare, startEpochMs: pipe.startEpochMs }
+}
+
+const exportIdx = process.argv.indexOf('--export')
+if (exportIdx >= 0) {
+  const rel = (process.argv[exportIdx + 1] ?? '').replace(/\\/g, '/')
+  const slash = rel.lastIndexOf('/')
+  if (slash < 0) throw new Error('--export needs <folder>/<track file> relative to public/')
+  const dir = rel.slice(0, slash)
+  const r = analyse({ id: dir, dir, track: rel.slice(slash + 1) })
+  if (!r || !r.segs.length) throw new Error(`${rel}: no wingsuit or canopy segment long enough to fit`)
+  const keyframes = r.segs.flatMap(s => [s.t0, s.t1].map(t => ({ t, wN: s.fit.wN, wE: s.fit.wE, wD: s.fit.wD, source: 'auto' })))
+  const out = {
+    kind: 'keyframes', interp: 'ned', outside: 'hold', epochMs: r.startEpochMs, keyframes,
+    meta: { method: 'wind-diag W0 constant fit per segment', segments: r.segs.map(s => ({ mode: s.mode, t0: s.t0, t1: s.t1, rms: Math.sqrt(s.fit.cost), rmsZero: Math.sqrt(s.fit.cost0) })) },
+  }
+  const outPath = path.join(PUBLIC, dir, 'polarfit-wind.json')
+  fs.writeFileSync(outPath, JSON.stringify(out, null, 1))
+  console.log(`Wrote ${outPath}`)
+  process.exit(0)
 }
 
 const only = process.argv.slice(2)

@@ -17,6 +17,7 @@
 
 - Run `npm run dev` from `polar-visualizer/`, not repo root.
 - Vite auto-bumps port (5173 → 5174, ...). Check terminal output.
+- Editing `vite.config.ts` makes Vite restart itself, which can leave it answering every request with **504 (Outdated Request)**. Stop the dev server and run `npm run dev` again.
 - Reload browser after code changes — HMR is unreliable for scene-graph edits.
 - Always dispatch both `input` and `change` events after setting slider `.value`.
 - Screenshots are ~962px wide — hide chart column + sim overlay for readable model.

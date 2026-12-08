@@ -54,8 +54,10 @@ export interface CaptureSessionState {
   deployLsOffset?: number
   deployPcLead?: number
 
-  /** Wind source: 'none' | 'url' | 'cloudbase' | 'filter' (files beside the track); absent = 'url' if windParam else 'none' */
+  /** Wind source: 'none' | 'url' | 'cloudbase' (live pull) | 'filter' | 'polarfit' (estimated on demand); absent = 'url' if windParam else 'none' */
   windSource?: string
+  /** CloudBASE track id for the 'cloudbase' source (else read from a cached cloudbase-wind.json) */
+  cbTrackId?: string | null
 
   /** Wind text for the 'url' source, same format as ?wind= ("N,E,D" or "t@N,E,D;...") */
   windParam?: string | null

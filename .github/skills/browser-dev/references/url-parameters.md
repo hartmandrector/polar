@@ -17,7 +17,8 @@ You can preload almost any scenario via the URL — far easier than driving the 
 | `eskfSensor` | path to raw SENSOR.CSV | Run the in-app ESKF from this file (default: `SENSOR.CSV` beside the track, auto-run only if it has device quaternions) |
 | `gpsShift` | seconds (±5) | Manual ESKF GPS shift on top of the automatic `$TIME` sync (overrides the per-track saved value) |
 | `wind` | `N,E,D` or `t@N,E,D;t@N,E,D` (m/s, "from" convention, `D` optional, `t` in pipeline seconds) | Constant or keyframed wind for the pipeline (default zero). Rising air is positive `D` (wind from below). Selects the `url` wind source; saved in capture sessions |
-| `windSource` | `none` \| `url` \| `cloudbase` \| `filter` | Wind source dropdown. `cloudbase` reads `cloudbase-wind.json` and `filter` reads `kf-wind.csv` beside the track (`scripts/kf-wind-export.ts`). Default: `url` if `wind` is given, else `none` |
+| `windSource` | `none` \| `url` \| `cloudbase` \| `filter` \| `polarfit` | Wind source dropdown (served tracks only). `cloudbase` pulls the saved wind live from CloudBASE through the dev server (needs a CloudBASE sign-in in the same browser; falls back to the cached `cloudbase-wind.json`). `filter` / `polarfit` use `kf-wind.csv` / `polarfit-wind.json` beside the track, estimating them on the dev server (~10 s) when missing; ↻ re-pulls / re-estimates. Default: `url` if `wind` is given, else `none` |
+| `cbTrack` | CloudBASE track id (uuid) | Track id for the `cloudbase` source (default: `trackwind_id` from a cached `cloudbase-wind.json`) |
 | `head` | `fused` / `camera` / `eskf` | Head model source to select after loading (ignored if that source has no data) |
 | `glb` | `0` / `1` | `0` = hide 3D model (and show wireframes if available), `1` = show model |
 | `headingLock` | `0` / `1` | Lock inertial scene camera to flight heading |

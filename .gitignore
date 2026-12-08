@@ -35,7 +35,8 @@ Thumbs.db
 # Flight/sensor CSVs under public/ are large local datasets; keep them on disk only
 polar-visualizer/public/**/*.csv
 polar-visualizer/public/**/*.CSV
-
+# Wind estimates the dev server regenerates on demand (cloudbase-wind.json pulls stay committed)
+polar-visualizer/public/**/polarfit-wind.json
 # Large demo GIF (exceeds GitHub 100 MB file limit; keep local only)
 polar-visualizer/docs/gifs/GPS-Deploy.gif
 
