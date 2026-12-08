@@ -170,6 +170,16 @@
                   <option value="blended" selected>Blended</option>
                 </select>
               </div>
+              <div style="margin-bottom:8px;" title="Wind used for airspeed (air = ground + wind). Files are looked up beside the track: cloudbase-wind.json (CloudBASE /trackwind export), kf-wind.csv (scripts/kf-wind-export.ts). Changing it re-runs the pipeline.">
+                <label style="font-size:11px;color:#8090a0;display:block;margin-bottom:3px;">Wind source</label>
+                <select id="wind-source-select" style="width:100%;padding:4px;background:#1a1e2e;color:#d0d8e0;border:1px solid #2a3040;border-radius:3px;font-size:12px;">
+                  <option value="none" selected>None (zero wind)</option>
+                  <option value="url">URL (?wind=)</option>
+                  <option value="cloudbase">CloudBASE (cloudbase-wind.json)</option>
+                  <option value="filter">Kalman filter (kf-wind.csv)</option>
+                </select>
+                <div id="wind-source-status" style="font-size:10px;color:#8090a0;margin-top:3px;"></div>
+              </div>
               <div style="margin-bottom:8px;" title="Manual overrides for deployment timing. Line stretch is detected from the opening shock; PC toss is back-calculated from airspeed and chain length.">
                 <label style="font-size:11px;color:#8090a0;display:block;margin-bottom:3px;">Deploy timing (s)</label>
                 <div style="display:flex;gap:6px;">

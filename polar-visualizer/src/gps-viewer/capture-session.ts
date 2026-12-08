@@ -54,6 +54,12 @@ export interface CaptureSessionState {
   deployLsOffset?: number
   deployPcLead?: number
 
+  /** Wind source: 'none' | 'url' | 'cloudbase' | 'filter' (files beside the track); absent = 'url' if windParam else 'none' */
+  windSource?: string
+
+  /** Wind text for the 'url' source, same format as ?wind= ("N,E,D" or "t@N,E,D;...") */
+  windParam?: string | null
+
   /** Keyframe mode enabled */
   keyframeEnabled: boolean
 

@@ -132,7 +132,7 @@ export function processGNSSData(
 
     // Wind correction
     const { avN, avE, avD } = applyWindCorrection(
-      smoothN[i], smoothE[i], smoothD[i], windAt(config.wind, times[i]),
+      smoothN[i], smoothE[i], smoothD[i], windAt(config.wind, times[i], t0),
     );
     const airspeed = Math.sqrt(avN * avN + avE * avE + avD * avD);
     const groundSpeed = Math.sqrt(smoothN[i] * smoothN[i] + smoothE[i] * smoothE[i]);

@@ -121,6 +121,16 @@ The **continuous stage-A estimate** is stored as a per-sample `Float64Array ×3`
 
 `WindField` grows a `kind: 'constant' | 'keyframes' | 'continuous'` so the pipeline can run on either. `?wind=` keeps working.
 
+**As built (W1, `src/gps/wind-model.ts`):**
+
+- `WindField = WindVector | WindKeyframes | WindContinuous`. `windFieldKind()` tells them apart; a bare `{wN,wE,wD}` is constant.
+- Keyframes carry N/E/D plus an optional authoritative `polar` (`WindPolar {speed, dir_deg, incl_deg}`), `locked` and `source` ('auto' | 'manual' | 'import'). Direction is undefined at zero speed or ±90° inclination, so imported CloudBASE points keep their polar values for lossless round-trips.
+- `WindKeyframes` options: `interp: 'ned' | 'polar'` (polar = speed and inclination linear, direction on the shortest arc) and `outside: 'hold' | 'zero'`.
+- Fields can be anchored with `epochMs`. `windAt(field, t, startEpochMs)` shifts pipeline time onto the field's clock, so a file exported for one trim of the track works on any other.
+- Converters: `windToPolar`/`windFromPolar`, `windFieldFromCloudbase`/`windFieldToCloudbase` (CloudBASE `/trackwind` → polar interp, zero outside, matching CloudBASE), `parseWindSeriesCSV` (`epoch_ms,wN,wE,wD`, e.g. `scripts/kf-wind-export.ts` output → continuous).
+
+**Viewer wind source** (sidebar, under Roll Method): `None` / `URL (?wind=)` / `CloudBASE (cloudbase-wind.json)` / `Kalman filter (kf-wind.csv)`. The files are looked up beside the track; missing ones are disabled. Changing the source re-runs the whole track (ESKF results are cached) and keeps the playhead. The selection is stored in capture sessions (`windSource`, `windParam`) and as the `windSource=` URL param. The default is unchanged: `url` when `?wind=` is given, otherwise `none`. Our own estimate becomes another option in W3/W4.
+
 ## 5. Pipeline order
 
 ```
@@ -254,7 +264,7 @@ A new `.chart-row` in `gps.html`, wired in `gps-main.ts`.
 | Phase | Content | Acceptance |
 |---|---|---|
 | W0 ✅ | Diagnostics script `scripts/wind-diag.ts`: the residual landscape against a constant wind grid per mode, on fixtures | See §9.1 |
-| W1 | Data model (§4), polar ↔ NED conversion, `kind` on `WindField`, session persistence | tsc; existing `?wind=` behaviour unchanged |
+| W1 ✅ | Data model (§4), polar ↔ NED conversion, `kind` on `WindField`, session persistence, wind-source dropdown (none / URL / CloudBASE / filter) | tsc; existing `?wind=` behaviour unchanged |
 | W2 | Mode-aware residual and polar tables (§6.1) | Unit test: synthetic track with a known wind is recovered to within 0.5 m/s |
 | W3 | Stage A continuous estimator in a worker, with confidence (§6.2) | Dome 2026-11-22 and 2026-11-23 turns re-centre. Calm jumps stay close to 0. |
 | W4 | Sidebar Wind section, readout and chart; wind-adjusted dataset on the speed polar | Visual check in the browser |
@@ -306,7 +316,7 @@ Findings:
 
    This confirms the need for the magnitude/smoothness prior and a turn-based confidence. Windows over about 220° of heading change agree with the segment fit to within about 1–1.5 m/s and 30°.
 3. **The wingsuit wD comes out at +0.3 to +3.3 m/s, which is rising air, on every jump.** (An earlier draft called this sink. That was a sign error: w = −air-mass velocity, so +wD = lift, the same as CloudBASE.) Slope lift on BASE jumps is plausible, and CloudBASE's manual Dome wind has +2.5 mean and +6–7 m/s just after exit. Some of it may still be polar optimism or dirty flying (the §5 coupling), so vertical wind needs its own prior rather than a free fit or a fixed zero.
-4. **Steep canopy turns leave a 1.5–2.3 m/s residual even at the best wind**, against 0.2–0.5 in gentle turning. The quasi-steady polar doesn't describe turn entry and canopy dive. Turns give observability but need lower weight, or a dynamic canopy model. 2026-11-22's 22:19.5 turn is the worst: its windows give 5 m/s from 349° before the turn and 2.7 m/s from 34° during it.
+4. **Steep canopy turns leave a 1.5–2.3 m/s residual even at the best wind**, against 0.2–0.5 in gentle turning. The diagnostic's canopy polar family only has symmetric brakes and risers, so it can't match a steep asymmetric turn here. That is a limit of the diag, not of the polar: sustained speeds and coefficients describe dynamic steep turns fine. Until the residual uses the control solver's actual inputs (W2), turns need lower weight. 2026-11-22's 22:19.5 turn is the worst: its windows give 5 m/s from 349° before the turn and 2.7 m/s from 34° during it.
 5. Dome: the wingsuit and canopy winds differ in direction (221° vs 156°) and the canopy wD is +4.3. The canopy segment is only 9 s, so it's weakly determined.
 6. **Dome comparison of three wind sources, all scored with the same residual.**
    - **CloudBASE:** manual wind in `public/2026-11-22/cloudbase-wind.json`, 19 WindPoints; the canopy part was re-fitted by hand on 2026-12-08. `wind-diag.ts` replays CloudBASE's interpolation.
@@ -341,7 +351,7 @@ Findings:
    | Canopy, 1329–1346 s | 2.6 from 73°; rms 1.83 | 1.3 from 84°; rms 1.92 | (no canopy model); rms 5.96 | rms 2.15 |
 
    - On a calm day all the sources are within about 1 m/s of zero, and the wingsuit residual is small for every one of them. The free 3 s window fits jump to 10–17 m/s. That confirms the windows need priors.
-   - **The 22:19.5 turn (windows 1336–1340 s) keeps a residual of about 1.4–2.3 m/s with every wind source**, including the best constant wind (1.42) and CloudBASE (2.1–2.3). The quasi-steady canopy polar can't explain that turn whatever the wind. Wind correction alone won't remove the artifact there. `roll=aero` (§7) is the fix that worked, and stage A should down-weight steep-turn samples.
+   - **The 22:19.5 turn (windows 1336–1340 s) keeps a residual of about 1.4–2.3 m/s with every wind source**, including the best constant wind (1.42) and CloudBASE (2.1–2.3). This is not because the polar can't describe the turn; sustained speeds and coefficients are made for dynamic steep turns. The residual comes from (a) the diag's symmetric-only control family and (b) the non-aero canopy decomposition, which doesn't use wind correctly: its heading and turn-rate based roll sees an off-centre circle in a drifting turn. Fixing that in the decomposition would need something like a wind turning radius and other wind-affected terms we don't know how to estimate. `roll=aero` (§7) uses the canopy normal instead and already fixes it, so that is the route. Stage A should still down-weight steep-turn samples until the residual uses the solver's real controls.
 
 ## 10. Open questions
 

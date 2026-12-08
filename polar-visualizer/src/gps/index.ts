@@ -31,8 +31,11 @@ export {
 export type { SystemPolarPoint } from './wse';
 
 // Wind model
-export { zeroWind, constantWind, keyframeWind, windAt, parseWindField, applyWindCorrection } from './wind-model';
-export type { WindField, WindKeyframe, WindKeyframes } from './wind-model';
+export {
+  zeroWind, constantWind, keyframeWind, continuousWind, windAt, windFieldKind, windToPolar, windFromPolar,
+  windFieldFromCloudbase, windFieldToCloudbase, parseWindSeriesCSV, parseWindField, applyWindCorrection,
+} from './wind-model';
+export type { WindField, WindKeyframe, WindKeyframes, WindContinuous, WindPolar, CloudbaseWindPoint } from './wind-model';
 
 // Flight computer
 export { FlightComputer, FlightMode, flightModeString } from './flight-computer';

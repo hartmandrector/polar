@@ -6,7 +6,7 @@
 
 import { processGPSFile, processGNSSData, type PipelineConfig, type PipelineResult } from '../gps/gps-pipeline'
 import { parseTrackCSV } from '../gps/track-parser'
-import { parseWindField, zeroWind } from '../gps/wind-model'
+import { parseWindField, zeroWind, windAt, windFieldKind, windToPolar, windFieldFromCloudbase, parseWindSeriesCSV, type WindField } from '../gps/wind-model'
 import { buildSystemPolarTable, buildPolarEvaluatorFactory } from './gps-polar-table'
 import { GPSCharts } from './gps-charts'
 import { GPSReplay } from './gps-replay'
@@ -183,6 +183,89 @@ rollSelect.addEventListener('change', recalcCanopy)
 deployLsOffsetInput.addEventListener('change', recalcCanopy)
 deployPcLeadInput.addEventListener('change', recalcCanopy)
 
+// ─── Wind Source ────────────────────────────────────────────────────────────
+
+type WindSource = 'none' | 'url' | 'cloudbase' | 'filter'
+const WIND_SOURCES: WindSource[] = ['none', 'url', 'cloudbase', 'filter']
+const isWindSource = (v: string | null | undefined): v is WindSource => WIND_SOURCES.includes(v as WindSource)
+const windSourceSelect = document.getElementById('wind-source-select') as HTMLSelectElement
+const windSourceStatus = document.getElementById('wind-source-status')!
+/** Text for the 'url' source (?wind= or a capture session's windParam) */
+let windParamText: string | null = new URLSearchParams(window.location.search).get('wind')
+/** Wind field the next pipeline run uses */
+let activeWind: WindField | null = null
+const windFileCache = new Map<string, WindField | null>()
+windSourceSelect.value = windParamText ? 'url' : 'none'
+
+async function loadWindFile(folder: string, source: 'cloudbase' | 'filter'): Promise<WindField | null> {
+  const path = `${folder}/${source === 'cloudbase' ? 'cloudbase-wind.json' : 'kf-wind.csv'}`
+  if (windFileCache.has(path)) return windFileCache.get(path)!
+  let field: WindField | null = null
+  const served = await fetchServedBlob(path)
+  if (served) {
+    try {
+      const text = await served.blob.text()
+      field = source === 'cloudbase' ? windFieldFromCloudbase(JSON.parse(text).winddata ?? []) : parseWindSeriesCSV(text)
+    } catch (e) {
+      console.warn(`Wind: failed to parse /${path}`, e)
+    }
+  }
+  windFileCache.set(path, field)
+  return field
+}
+
+/** Mean wind over [t0, t1] pipeline seconds (for the status line) */
+function describeWind(field: WindField, t0: number, t1: number, startEpochMs: number): string {
+  let n = 0, wN = 0, wE = 0, wD = 0
+  for (let t = t0; t <= t1; t += 0.5, n++) {
+    const w = windAt(field, t, startEpochMs)
+    wN += w.wN; wE += w.wE; wD += w.wD
+  }
+  const p = windToPolar({ wN: wN / n, wE: wE / n, wD: wD / n })
+  const kind = windFieldKind(field)
+  const size = kind === 'keyframes' && 'keyframes' in field ? `${field.keyframes.length} keyframes`
+    : kind === 'continuous' && 'kind' in field && field.kind === 'continuous' ? `${field.t.length} samples` : 'constant'
+  return `${size} · mean ${Math.hypot(wN / n, wE / n).toFixed(1)} m/s from ${p.dir_deg.toFixed(0)}°, vertical ${(wD / n >= 0 ? '+' : '')}${(wD / n).toFixed(1)} m/s (+ = lift)`
+}
+
+/**
+ * Enable the sources available for the track folder and resolve the selected one
+ * into activeWind. An unavailable selection falls back to zero wind (and says so).
+ */
+async function prepareWind(folder: string | null): Promise<void> {
+  const urlWind = windParamText ? parseWindField(windParamText) : null
+  if (windParamText && !urlWind) console.warn(`Ignoring malformed wind param: ${windParamText}`)
+  const files = {
+    cloudbase: folder ? await loadWindFile(folder, 'cloudbase') : null,
+    filter: folder ? await loadWindFile(folder, 'filter') : null,
+  }
+  const available: Record<WindSource, WindField | null> = { none: zeroWind(), url: urlWind, ...files }
+  for (const opt of Array.from(windSourceSelect.options)) opt.disabled = !available[opt.value as WindSource]
+  const wanted = windSourceSelect.value as WindSource
+  activeWind = available[wanted]
+  windSourceStatus.textContent = activeWind ? '' : `${wanted}: not available for this track — zero wind`
+  if (!activeWind) activeWind = zeroWind()
+}
+
+/** Status line once the pipeline has run (needs the pipeline time base) */
+function updateWindStatus(): void {
+  if (!result || !activeWind || windSourceSelect.value === 'none' || windSourceStatus.textContent) return
+  windSourceStatus.textContent = describeWind(activeWind, 0, result.duration, result.startEpochMs)
+}
+
+/** Re-run the whole track with the selected wind, keeping the playhead */
+async function reloadWithWind(): Promise<void> {
+  if (!loadedTrackText) return
+  const idx = parseInt(scrubber.value) || 0
+  const name = loadedTrackPath?.split('/').pop() || 'TRACK.CSV'
+  await loadFile(new File([loadedTrackText], name, { type: 'text/csv' }))
+  if (!result) return
+  scrubber.value = String(Math.min(idx, result.points.length - 1))
+  scrubber.dispatchEvent(new Event('input'))
+}
+
+windSourceSelect.addEventListener('change', () => { void reloadWithWind() })
+
 // ─── Drop Zone ──────────────────────────────────────────────────────────────
 
 dropZone.addEventListener('dragover', (e) => {
@@ -242,10 +325,8 @@ async function loadFile(file: File) {
   // Build polar evaluator factory for per-point binary search AOA matching
   const polarEvaluatorFactory = buildPolarEvaluatorFactory()
 
-  // Wind from ?wind=N,E,D or ?wind=t@N,E,D;t@N,E,D ("from" convention, m/s, pipeline seconds)
-  const windParam = new URLSearchParams(window.location.search).get('wind')
-  const wind = windParam ? parseWindField(windParam) : null
-  if (windParam && !wind) console.warn(`Ignoring malformed wind param: ${windParam}`)
+  // Wind from the wind-source selector (?wind= text, or files beside the track)
+  await prepareWind(getTrackFolder())
 
   // Run pipeline
   const t0 = performance.now()
@@ -256,9 +337,10 @@ async function loadFile(file: File) {
     polarEvaluatorFactory,
     pilotMass: 77.5,
     sRef: 2.0,
-    wind: wind ?? zeroWind(),
+    wind: activeWind ?? zeroWind(),
   }
   result = processGPSFile(text, activePipelineConfig)
+  updateWindStatus()
   loadedTrackText = text
   loadedFlightDateStr = flightDateStr
   const elapsed = ((performance.now() - t0) / 1000).toFixed(2)
@@ -2193,6 +2275,8 @@ function buildCaptureSession(): CaptureSessionState | null {
     headingLockReverse: headingLockReverseToggle.checked,
     deployLsOffset: parseFloat(deployLsOffsetInput.value) || 0,
     deployPcLead: parseFloat(deployPcLeadInput.value) || 0,
+    windSource: windSourceSelect.value,
+    windParam: windParamText,
     keyframeEnabled: kfEnabled.checked,
     keyframes: (() => {
       // Stamp current video offset so share URLs / captures carry it.
@@ -2253,6 +2337,10 @@ async function loadSensorFromURL(sensorPath: string, offsetOverride?: number) {
 
 /** Apply a capture session state (from Playwright CAPTURE_INIT or URL param) */
 async function applyCaptureSession(state: CaptureSessionState) {
+  // Wind is applied in the pipeline, so it must be selected before the track loads
+  if (state.windParam !== undefined) windParamText = state.windParam
+  windSourceSelect.value = isWindSource(state.windSource) ? state.windSource : (windParamText ? 'url' : 'none')
+
   // Load track (awaits full pipeline); the ESKF starts from the SENSOR.CSV beside it
   if (state.trackPath) {
     eskfSensorOverridePath = state.eskfSensorPath ?? null
@@ -2321,6 +2409,7 @@ async function applyCaptureSession(state: CaptureSessionState) {
 
 // ─── URL Param Auto-Configuration ───────────────────────────────────────────
 // Example: /gps?track=07-29-25/TRACK.CSV&sensor=07-29-25/fused.csv&trim=10&roll=blended&overlays=0&axis=none&kf=1&wind=2,-1,0
+// windSource=none|url|cloudbase|filter picks the wind (default: url if wind= is given, else none)
 // Or full session: /gps?session=<base64 JSON>
 
 ;(async () => {
@@ -2346,6 +2435,8 @@ async function applyCaptureSession(state: CaptureSessionState) {
   eskfSensorOverridePath = urlParams.get('eskfSensor')
   const gpsShiftParam = urlParams.get('gpsShift')
   eskfGpsShiftOverride = gpsShiftParam != null && Number.isFinite(parseFloat(gpsShiftParam)) ? parseFloat(gpsShiftParam) : null
+  const windSourceParam = urlParams.get('windSource')
+  if (isWindSource(windSourceParam)) windSourceSelect.value = windSourceParam
   await loadFromURL(autoTrack)
   eskfSensorOverridePath = null
   eskfGpsShiftOverride = null
