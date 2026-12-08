@@ -4,7 +4,8 @@
  * Drag-and-drop a FlySight TRACK.CSV → pipeline → charts + replay.
  */
 
-import { processGPSFile, type PipelineResult } from '../gps/gps-pipeline'
+import { processGPSFile, processGNSSData, type PipelineConfig, type PipelineResult } from '../gps/gps-pipeline'
+import { parseTrackCSV } from '../gps/track-parser'
 import { parseWindField, zeroWind } from '../gps/wind-model'
 import { buildSystemPolarTable, buildPolarEvaluatorFactory } from './gps-polar-table'
 import { GPSCharts } from './gps-charts'
@@ -31,6 +32,7 @@ import { buildDeployReplayTimeline, type DeployReplayTimeline, type DeployTimeli
 import { detectExit, type ExitEstimate } from './exit-detector'
 import { imuMagnitudes, refineDeployWithImu, refineExitWithImu, type ImuMagnitudes } from './imu-event-detector'
 import { fixOrientations } from './fix-orientations'
+import { correctGnssForHeadMotion } from './head-motion-correction'
 import { defaultControls } from '../polar/aero-segment'
 import type { GPSPipelinePoint } from '../gps/types'
 
@@ -81,6 +83,8 @@ let inertialLegend: InertialLegend | null = null
 let bodyLegend: BodyFrameLegend | null = null
 let captureHandler: CaptureHandler | null = null
 let result: PipelineResult | null = null
+let activePipelineConfig: PipelineConfig | null = null
+let loadedFlightDateStr = ''
 let ekfResult: EKFRunnerResult | null = null
 let currentDeployTimeline: DeployReplayTimeline | null = null
 let cachedDeployDetection: ReturnType<typeof detectDeployment> = null
@@ -245,13 +249,18 @@ async function loadFile(file: File) {
 
   // Run pipeline
   const t0 = performance.now()
-  result = processGPSFile(text, {
+  activePipelineConfig = {
+    smoothingWindows: [21, 11, 7],
+    accelWindowSize: 21,
+    temperatureOffset: 0,
     polarEvaluatorFactory,
     pilotMass: 77.5,
     sRef: 2.0,
     wind: wind ?? zeroWind(),
-  })
+  }
+  result = processGPSFile(text, activePipelineConfig)
   loadedTrackText = text
+  loadedFlightDateStr = flightDateStr
   const elapsed = ((performance.now() - t0) / 1000).toFixed(2)
 
   const dur = result.duration
@@ -1325,6 +1334,12 @@ async function runEskfIfReady(): Promise<boolean> {
     selectHeadSource('eskf')
     // Refine exit / line-stretch timing from the raw IMU now that it is on the pipeline clock.
     if (result?.startEpochMs === startEpochMs) {
+      try {
+        applyHeadMotionCorrection(r)
+      } catch (e) {
+        eskfSummary.textContent += ` · head-motion correction failed: ${e instanceof Error ? e.message : String(e)}`
+        console.error('Head-motion correction failed:', e)
+      }
       detectFlightEvents()
       recalcCanopy()
     }
@@ -1337,6 +1352,30 @@ async function runEskfIfReady(): Promise<boolean> {
   } finally {
     if (token === eskfRunToken) eskfProgressRow.style.display = 'none'
   }
+}
+
+function applyHeadMotionCorrection(eskf: PolarEskfResult): void {
+  if (!result || !loadedTrackText || !activePipelineConfig || result.format !== 'flysight') return
+  if (!eskf.inputs.hasDeviceQuaternion) {
+    eskfSummary.textContent += ' · head-motion correction skipped: ESKF heading is not device-seeded'
+    return
+  }
+
+  const gnssData = parseTrackCSV(loadedTrackText).gnssData
+  const correction = correctGnssForHeadMotion(gnssData, eskf, result.startEpochMs)
+  if (correction.correctedCount === 0) {
+    eskfSummary.textContent += ' · head-motion correction: no overlapping initialized GPS samples'
+    return
+  }
+
+  const points = processGNSSData(correction.gnssData, activePipelineConfig)
+  result = { ...result, points, pointCount: points.length }
+  charts?.setData(points)
+  scene?.setData(points)
+  bodyScene?.setData(points)
+  replay?.setData(points)
+  captureHandler?.setData(points, loadedFlightDateStr)
+  eskfSummary.textContent += ` · head-motion correction applied to ${correction.correctedCount}/${gnssData.length} GPS fixes`
 }
 
 // ─── Belly Sensor (AOA correlation) ─────────────────────────────────────────

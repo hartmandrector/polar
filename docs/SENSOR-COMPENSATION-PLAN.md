@@ -139,8 +139,10 @@ A wind field maps time to a 3-D wind vector (north, east, down), with three sour
 **IMU refinement** in [imu-event-detector.ts](../polar-visualizer/src/gps-viewer/imu-event-detector.ts):
 
 - Push-off: within ±1.5 s of the GPS value, the last drive sample (≥ 1.3 g) within 0.3 s before a held float (< 0.9 g for 0.4 s).
-- Line stretch: float (0.3 s-smoothed < 0.7 g) near the transition, load peak (0.5 s-smoothed ≥ 1.5 g) within 6 s, then the first |f| > 1.8 g within 2 s before the peak.
-- Runs once the in-app ESKF finishes, so it applies to new-firmware tracks (101 Hz with quaternions). Results replace the GPS estimates with `lineStretchSource` / `pushOffSource = 'imu'`. The GPS detectors remain the fallback.
+- Line stretch: the last float (0.3 s-smoothed < 0.7 g) in the 6 s before the GPS opening-load peak, load peak (0.5 s-smoothed ≥ 1.5 g) within 6 s of that float, then the first |f| > 1.8 g within 2 s before the peak.
+- Runs once the in-app ESKF finishes, so it applies to new-firmware tracks (101 Hz and approximately 200 Hz with quaternions). Results replace the GPS estimates with `lineStretchSource` / `pushOffSource = 'imu'`. The GPS detectors remain the fallback.
+- **Rule: the IMU refines, the speeds decide.** A deployment is identified from the GPS speed change (opening deceleration), never from an IMU pattern. Flares, low-g floats and clean jolts only appear on good jumps; a PC thrown straight off exit, a jump with no flare, or a turn can look different. The IMU may only move the GPS line stretch by up to `MAX_LINE_STRETCH_SHIFT_S` (1.5 s; observed shifts are 0.5–0.75 s). Beyond that the GPS time is kept and a warning is logged. A wrong refinement is worse than none.
+- **Dome flare regression fixed:** the mode transition can occur during the flare, not just during the deployment float. Taking the first low-g dip near that transition selected the flare and ended the IMU load search before the actual opening. The GPS opening peak now anchors the float search. On the recording served under `2026-11-22` (the November 21 Dome reference, 203 Hz), IMU line stretch moves from 1140.00 s to 1145.79 s, while the actual opening-load peak is 1147.28 s. This is unrelated to head-motion compensation: raw and corrected GPS give the same IMU result. Squaw Peak, pormenaz and Molaire retain their previous IMU line-stretch times.
 
 | Jump | Line stretch, GPS before → after | IMU | Push-off, GPS | IMU |
 |---|---|---|---|---|
@@ -156,7 +158,7 @@ IMU line stretch matches the video/IMU labels on pormenaz (917.1) and molaire (1
 
 ### 3. Lever-arm profile ✅
 
-Implemented in [lever-arms.ts](../polar-visualizer/src/gps-viewer/lever-arms.ts): segments with measured/estimated flags, `standing`/`canopy` postures, mount tilt (33.7° from the standing gravity reading), `neckToSensorArm()` in sensor axes for step 4 and `riserToCgDistance()` for step 5. No consumers yet — behaviour unchanged.
+Implemented in [lever-arms.ts](../polar-visualizer/src/gps-viewer/lever-arms.ts): segments with measured/estimated flags, `standing`/`canopy` postures, mount tilt (33.7° from the standing gravity reading), `neckToSensorArm()` in sensor axes for step 4 and `riserToCgDistance()` for step 5. The head-motion correction now consumes the sensor-axis arm.
 
 **Ground cross-check.** Rigid-body fit of `Rᵀa = ([α]× + [ω]×²) r + b` on pre-exit ground head turns (GPS speed < 0.4 m/s, |ω| > 0.8 rad/s, Huber IRLS). Neck → sensor in sensor axes [right, up, back]:
 
@@ -184,7 +186,7 @@ Measured with a ruler, in head/body axes (forward, right, down):
 - The ESKF needs `r` in **sensor** axes, so the helmet mount rotation (sensor axes → head axes) is applied from the existing estimate.
 - Each recording has 15–20 minutes of ground head-turning that can fit sensor → neck as a cross-check.
 
-### 4. Head-motion correction
+### 4. Head-motion correction — implemented
 
 With `r` the arm from the sensor to the neck pivot in sensor axes, `ω` the head gyro rate and `R` the ESKF attitude:
 
@@ -197,20 +199,50 @@ v_neck = v_sensor − R (ω × r)
 3. Subtract it from the raw GPS velocity.
 4. Run the existing pipeline unchanged: SG smoothing (windows 21, 11, 7) and the 21-point least-squares slope in [gps-pipeline.ts](../polar-visualizer/src/gps/gps-pipeline.ts).
 
-Both filters are linear, so this equals subtracting the identically filtered correction from the smoothed velocity and acceleration. Subtracting an unfiltered correction from smoothed values would be wrong.
+Implemented in [head-motion-correction.ts](../polar-visualizer/src/gps-viewer/head-motion-correction.ts), called when the in-app ESKF completes. It interpolates attitude and bias-corrected gyro rate at each GPS timestamp, rotates the lever-arm velocity into NED, and corrects raw GNSS velocity before the existing pipeline runs. It skips out-of-coverage, uninitialized, unhealthy, and non-device-seeded ESKF samples; the ESKF itself is unchanged. The viewer rebuilds charts, scenes, replay, and capture data from the corrected track.
+
+Both filters are linear, so correcting before smoothing also corrects the derived acceleration consistently. Subtracting an unfiltered correction from smoothed values would be wrong.
 
 - Nothing feeds back into the ESKF, so there is no loop.
 - Using the full head rate is exact for a rigid head on a fixed neck. It also holds during deployment, because head and body rotate together.
 - Clock sync matters: a 0.1 s error against a 0.3 s head movement leaves a visible remainder.
-- **Acceptance:** no change when the arm is zero; visibly steadier canopy under canopy flight on both jumps.
+- A zero-arm path returns the exact input velocities; focused tests cover that, NWU→NED signs, attitude interpolation, and uncovered/pre-initialization samples.
+- Live viewer check: correction ran on 21,464/21,465 pormenaz fixes and 26,051/26,052 Molaire-head fixes, with no runtime errors. Canopy changes were small in the sampled intervals (pitch standard deviation improved by about 0.14° on pormenaz and 0.20° on Molaire; bank was essentially unchanged). This confirms the correction is active, but does **not** show a clear visual steadiness improvement yet; revisit the arm/tuning if stronger observable improvement is required.
 
 ### 5. Modelled deployment swing
 
 The pilot's swing during and after opening comes from a pendulum model on every jump.
 
+**How the speeds drive the swing** (pilot's description):
+
+- A large, fast drop in **horizontal** speed causes the swing. The canopy stops and the pilot keeps going, then swings forward. With strong deceleration the pilot is almost completely belly up at the peak (molaire belly: 70° past hang).
+- A drop in **vertical** speed causes little swing. It loads the lines along the hang direction and keeps the pilot near vertical.
+- Less deceleration gives less swing, so the size of the swing can be estimated from how quickly each speed component changes.
+
+In pendulum terms, the pilot hangs along the specific force `f = a − g` (inertial, so wind does not change it). Horizontal deceleration tilts `f` forward and starts the swing. Vertical deceleration only changes `|f|`, which stiffens the pendulum without tilting it. A short, sharp horizontal stop acts as an impulse, so the swing size grows with the horizontal Δv and with how short the stop is.
+
+**Approach:**
+
+1. **Diagnostics first.** For each test jump, plot:
+   - horizontal and vertical deceleration through the opening;
+   - the tilt of `f` along the flight direction;
+   - the model's pilot pitch;
+   - the head gyro pitch rate and the ESKF head pitch.
+
+   Head and body rotate together during the swing (belly evidence), so the head IMU checks the model on every new-firmware jump. The IMU is a check and a calibration source, not an input: the model must work from GPS alone.
+2. **Drive the pendulum with the `f` direction** in the vertical plane of the horizontal deceleration (from ground-referenced GPS, so no wind input is needed), rather than the canopy estimator's attitude plus a fixed hang angle. Check how much the ~1 s GPS smoothing blurs the opening impulse. If it under-predicts the swing, reshape the deceleration in time using the IMU load where available, while keeping the GPS Δv.
+3. **Pendulum length from the mass model** (below).
+4. **Calibrate** the length and damping so the timing and size of the first swing and the decay match the head gyro and the molaire belly pitch. Do this on several jumps, not one, because swings vary a lot.
+5. **Test jumps:**
+   - `2026-11-22`, the November 21 Dome jump: strong wind and a 360° turn on opening. Tune the swing size and timing here with no wind input. **Known limitation:** the heading during and after the 360° (air-relative canopy heading, wind drift) is left for the wind estimator (step 6); revisit this jump once it exists.
+   - molaire: belly pitch reference.
+   - pormenaz: hard flare and a low-force opening.
+   - `2026-11-23`: sensor data now copied in.
+   - 2026-11-03.
+
 - **Starting point:** [deploy-pose.ts](../polar-visualizer/src/gps-viewer/deploy-pose.ts) already runs a damped, pitch-only pendulum from line stretch (`PENDULUM_LENGTH_M` 1.0, `ZETA_DEPLOY` 0.4, `HANG_PITCH_DEG` 80).
 - **Equivalent length from the mass model.** A swinging body behaves like a simple pendulum of length `(I/m + d²)/d`, with `d` the riser-to-CG distance and `I` the pitch inertia about the CG. The measured `d` ≈ 0.38 m and typical `I/m` of 0.16–0.27 m² give 0.8–1.1 m, a half-period of 0.9–1.05 s at 1 g. That matches the observed 0.9–1.2 s from load to max swing and the current 1.0 m constant. Compute it from the polar project's mass model instead of a hand-set constant.
-- **Per-jump inputs:** line-stretch time from step 2, airspeed and flight path at line stretch, wind from step 1, line direction and load from the canopy estimator.
+- **Per-jump inputs:** line-stretch time from step 2, GPS velocity and deceleration through the opening, line direction and load from the canopy estimator. No wind input in step 5; wind (step 6) is layered on afterwards.
 - **Calibration:** compare the model's swing against belly torso pitch and the video labels on molaire, matching the timing and size of the first swing and the decay. Re-check on future two-sensor jumps.
 - **Extensions, only if calibration shows the need:** bounded body twist tied to off-heading, a short turn before settling, riser geometry, and a two-body canopy-plus-pilot pendulum. The forward deployment sim in `src/sim/deploy-*.ts` is available for this.
 

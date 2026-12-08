@@ -14,10 +14,10 @@
  *                spike, < 2 g) → line-stretch jolt (> 2 g, fast rotation) →
  *                opening load + feet-to-earth swing. The opening load is the
  *                largest sustained load after the float; line stretch is the
- *                first jolt leading into it. Anchoring on the float rejects
- *                the flare, which always precedes it.
+ *                first jolt leading into it. The GPS opening peak anchors the
+ *                float search so earlier low-g dips cannot select the flare.
  *
- * Works with both 101 Hz (2026 firmware) and ~13 Hz (2024 firmware) logs.
+ * Uses time windows, supporting ~13 Hz, 101 Hz and 203 Hz logs.
  * See docs/SENSOR-COMPENSATION-PLAN.md (step 2).
  */
 
@@ -49,6 +49,8 @@ export const IMU_EVENT_PARAMS = {
   /** Float search window around the GPS deploy-mode transition [s] */
   DEPLOY_FLOAT_BEFORE_S: 4,
   DEPLOY_FLOAT_AFTER_S: 3,
+  /** Look back from the GPS opening peak when available, excluding earlier flare dips [s] */
+  OPENING_FLOAT_BEFORE_S: 6,
   /** Smoothing for float / load detection [s] */
   SMOOTH_S: 0.3,
   LOAD_SMOOTH_S: 0.5,
@@ -58,6 +60,11 @@ export const IMU_EVENT_PARAMS = {
   /** Line-stretch jolt threshold [g] and max lead before the load peak [s] */
   JOLT_G: 1.8,
   JOLT_MAX_LEAD_S: 2.0,
+  /**
+   * The IMU only refines the GPS (speed-based) line stretch; a larger shift
+   * means it latched onto a flare, a turn or another load, so GPS is kept [s]
+   */
+  MAX_LINE_STRETCH_SHIFT_S: 1.5,
 } as const
 
 /** Build the magnitude series from interleaved [x, y, z] accel samples. */
@@ -128,21 +135,31 @@ export interface ImuLineStretch {
 }
 
 /**
- * IMU line stretch near the GPS deploy-mode transition, or null when no
- * opening load is found.
+ * IMU line stretch before the GPS opening peak, or near the deploy-mode
+ * transition when no peak is supplied. Returns null when no load is found.
  */
-export function detectImuLineStretch(s: ImuMagnitudes, deployTransitionTime: number): ImuLineStretch | null {
+export function detectImuLineStretch(
+  s: ImuMagnitudes,
+  deployTransitionTime: number,
+  openingPeakTime?: number,
+): ImuLineStretch | null {
   const P = IMU_EVENT_PARAMS
-  const w0 = lowerBound(s.t, deployTransitionTime - P.DEPLOY_FLOAT_BEFORE_S)
-  const w1 = lowerBound(s.t, deployTransitionTime + P.DEPLOY_FLOAT_AFTER_S)
+  const w0 = lowerBound(s.t, openingPeakTime != null
+    ? openingPeakTime - P.OPENING_FLOAT_BEFORE_S
+    : deployTransitionTime - P.DEPLOY_FLOAT_BEFORE_S)
+  const w1 = lowerBound(s.t, openingPeakTime ?? deployTransitionTime + P.DEPLOY_FLOAT_AFTER_S)
   if (w1 - w0 < 3) return null
 
   const fs = smoothed(s, w0, w1, P.SMOOTH_S)
   let floatStart: number | null = null
   for (let i = 0; i < fs.length; i++) {
-    if (fs[i] < P.DEPLOY_FLOAT_G) { floatStart = s.t[w0 + i]; break }
+    if (fs[i] < P.DEPLOY_FLOAT_G && (i === 0 || fs[i - 1] >= P.DEPLOY_FLOAT_G)) {
+      // The last float before the opening excludes earlier low-g dips and flare loads.
+      floatStart = s.t[w0 + i]
+      if (openingPeakTime == null) break
+    }
   }
-  const searchFrom = floatStart ?? deployTransitionTime - 1
+  const searchFrom = floatStart ?? (openingPeakTime ?? deployTransitionTime) - 1
 
   const l0 = lowerBound(s.t, searchFrom)
   const l1 = lowerBound(s.t, searchFrom + P.LOAD_WINDOW_S)
@@ -176,8 +193,13 @@ function pointIndexAtTime(points: GPSPipelinePoint[], time: number): number {
 
 /** GPS deploy estimate with the line stretch moved to the IMU jolt (unchanged when not found). */
 export function refineDeployWithImu(points: GPSPipelinePoint[], est: DeployEstimate, s: ImuMagnitudes): DeployEstimate {
-  const imu = detectImuLineStretch(s, points[est.transitionIndex].processed.t)
+  const imu = detectImuLineStretch(s, points[est.transitionIndex].processed.t, points[est.peakDecelIndex].processed.t)
   if (!imu) return est
+  const gpsT = points[est.lineStretchIndex].processed.t
+  if (Math.abs(imu.lineStretchTime - gpsT) > IMU_EVENT_PARAMS.MAX_LINE_STRETCH_SHIFT_S) {
+    console.warn(`IMU line stretch ${imu.lineStretchTime.toFixed(2)} s is too far from GPS ${gpsT.toFixed(2)} s; keeping GPS`)
+    return est
+  }
   const idx = pointIndexAtTime(points, imu.lineStretchTime)
   const t = points[idx].processed.t
   return {
