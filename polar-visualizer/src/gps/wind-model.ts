@@ -2,7 +2,8 @@
  * Wind Model
  *
  * Meteorological "from" convention: wN positive = wind FROM north (blowing south).
- * wD positive = wind from above (sinking air); rising air has negative wD.
+ * wD positive = wind from below (rising air / lift); sinking air has negative wD.
+ * (w = −air-mass velocity; same as CloudBASE wvn/wve/wvd.)
  * Airspeed = ground velocity + wind vector (addition).
  *
  * Example: flying north at 10 m/s, 10 m/s north wind (from north):

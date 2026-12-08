@@ -115,7 +115,7 @@ The +3.9° is consistent with a sternum mount sitting about 4° above the polar 
 A wind field maps time to a 3-D wind vector (north, east, down), with three sources: zero, constant, and manual keyframes in time.
 
 **Done:**
-- [wind-model.ts](../polar-visualizer/src/gps/wind-model.ts) has `WindField` (a constant `WindVector` or keyframes), `windAt(field, t)` (linear between keyframes, held at the ends) and `parseWindField`. "From" convention: airspeed = ground velocity + wind; rising air is negative `wD`.
+- [wind-model.ts](../polar-visualizer/src/gps/wind-model.ts) has `WindField` (a constant `WindVector` or keyframes), `windAt(field, t)` (linear between keyframes, held at the ends) and `parseWindField`. "From" convention: airspeed = ground velocity + wind; rising air is positive `wD` (w = −air-mass velocity, identical to CloudBASE `wvn/wve/wvd`).
 - The pipeline evaluates the field per point and stores air-relative velocity as `airN/airE/airD` on each processed point, beside the inertial `velN/velE/velD`.
 - Switched to air velocity: the canopy estimator's lift/drag split and pilot-drag direction, the exit pose's path pitch, and the deploy chain's trailing direction. Inertial velocity is kept for forces, positions, the bridle sim's initial velocity, the heading-lock camera and the ground-speed chart.
 - Viewer: `?wind=N,E,D` or `?wind=t@N,E,D;t@N,E,D` (pipeline seconds).

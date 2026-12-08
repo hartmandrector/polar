@@ -221,7 +221,7 @@ export interface SolvedControls {
 export interface WindVector {
   wN: number;              // m/s wind FROM North (headwind when flying north)
   wE: number;              // m/s wind FROM East (headwind when flying east)
-  wD: number;              // m/s wind FROM above (usually ~0)
+  wD: number;              // m/s wind FROM below: + = rising air (usually ~0)
 }
 
 // ============================================================================

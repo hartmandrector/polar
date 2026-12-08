@@ -102,7 +102,8 @@ interface WindKeyframe {
   t: number;              // pipeline seconds
   speed: number;          // m/s, ≥ 0
   dir_deg: number;        // FROM direction, 0 = from north (meteorological)
-  incl_deg: number;       // + = rising air (lift), − = sink
+  incl_deg: number;       // CloudBASE convention: + = from above (sink), − = from below (lift)
+                          // wD = −speed·sin(incl) → + wD = rising air (matches WindPoint import losslessly)
   locked?: boolean;       // manual: the auto-fit must pass through / keep it
   source: 'auto' | 'manual';
 }
@@ -252,7 +253,7 @@ A new `.chart-row` in `gps.html`, wired in `gps-main.ts`.
 
 | Phase | Content | Acceptance |
 |---|---|---|
-| W0 | Diagnostics script `scripts/wind-diag.ts`: the residual landscape against a constant wind grid per mode, on fixtures | Each jump has a clear minimum in canopy turns. Report it in HTML. |
+| W0 ✅ | Diagnostics script `scripts/wind-diag.ts`: the residual landscape against a constant wind grid per mode, on fixtures | See §9.1 |
 | W1 | Data model (§4), polar ↔ NED conversion, `kind` on `WindField`, session persistence | tsc; existing `?wind=` behaviour unchanged |
 | W2 | Mode-aware residual and polar tables (§6.1) | Unit test: synthetic track with a known wind is recovered to within 0.5 m/s |
 | W3 | Stage A continuous estimator in a worker, with confidence (§6.2) | Dome 2026-11-22 and 2026-11-23 turns re-centre. Calm jumps stay close to 0. |
@@ -272,10 +273,60 @@ Fixtures:
 - 04-28-25;
 - 05-04-2025-1 (should be calm, or known).
 
+### 9.1 W0 results (`npx tsx scripts/wind-diag.ts` → `scripts/results/wind-diag.html`)
+
+**Method.**
+- Constant wind per segment.
+- Residual = distance (m/s) of the wind-corrected sustained speeds, scaled to ρ_ref = 1.0, from the polar family:
+  - wingsuit: a5segments, pitch throttle −1…1;
+  - canopy: ibexul, brakes 0…1 and front risers.
+- The distance is looked up in a **precomputed distance-field table**: 0.2 m/s cells for the wingsuit, 0.05 for the canopy, built in about 1.5 s. A full grid search then costs about 0.5 s per jump. This is the fast polar lookup §6.1 needs.
+- Canopy samples start at LS + 6 s. BASE canopy flights last only 15–35 s.
+
+| Jump | Wingsuit wind (from), wD | rms best / zero | Canopy wind (from), wD | rms best / zero |
+|---|---|---|---|---|
+Joint 3-D search: horizontal ±15 m/s, vertical −4…+8 m/s (+ = rising air), then a joint 0.25 m/s refine.
+
+| Jump | Wingsuit wind (from), wD | rms best / zero | Canopy wind (from), wD | rms best / zero |
+|---|---|---|---|---|
+| Dome 2026-11-21 | 7.6 m/s from 221°, +3.3 | 1.34 / 3.49 | 8.5 m/s from 156°, +4.3 (9 s) | 0.35 / 3.53 |
+| 2026-11-22 | 1.5 from 351°, +1.5 | 0.19 / 1.07 | 2.6 from 73°, +0.3 (spread ±5/±4) | 1.83 / 2.15 |
+| 2026-11-03 | 1.6 from 129°, +2.0 | 0.72 / 1.83 | 2.5 from 233°, 0 | 1.87 / 2.47 |
+| molaire | 2.5 from 349°, +1.3 | 1.13 / 2.02 | 2.8 from 315°, +1.5 | 0.50 / 1.26 |
+| pormenaz | 3.8 from 4°, +0.8 | 0.80 / 1.75 | 2.9 from 290°, +1.3 | 1.83 / 2.42 |
+| 04-28-25 | 2.0 from 130°, +0.3 | 0.81 / 1.12 | 2.2 from 216°, 0 | 1.16 / 1.46 |
+| 05-04-2025-1 | 4.4 from 156°, +2.0 | 1.45 / 2.53 | 2.3 from 257°, +1.0 | 1.11 / 1.63 |
+
+Findings:
+
+1. **Wind is clearly observable and helps on every jump.** The best-wind rms is below zero wind everywhere, by 3–9× on the Dome. Horizontal spread at the 1.25 × min-cost contour is ±1–3 m/s for wingsuit segments.
+2. **Short windows without turning are unobservable.** Examples:
+   - 04-28-25: 10 s canopy windows with about 100° of heading change jump to 14 m/s;
+   - 2026-11-22: the canopy spread is ±5 m/s.
+
+   This confirms the need for the magnitude/smoothness prior and a turn-based confidence. Windows over about 220° of heading change agree with the segment fit to within about 1–1.5 m/s and 30°.
+3. **The wingsuit wD comes out at +0.3 to +3.3 m/s, which is rising air, on every jump.** (An earlier draft called this sink. That was a sign error: w = −air-mass velocity, so +wD = lift, the same as CloudBASE.) Slope lift on BASE jumps is plausible, and CloudBASE's manual Dome wind has +2.5 mean and +6–7 m/s just after exit. Some of it may still be polar optimism or dirty flying (the §5 coupling), so vertical wind needs its own prior rather than a free fit or a fixed zero.
+4. **Steep canopy turns leave a 1.5–2.3 m/s residual even at the best wind**, against 0.2–0.5 in gentle turning. The quasi-steady polar doesn't describe turn entry and canopy dive. Turns give observability but need lower weight, or a dynamic canopy model. 2026-11-22's 22:19.5 turn is the worst: its windows give 5 m/s from 349° before the turn and 2.7 m/s from 34° during it.
+5. Dome: the wingsuit and canopy winds differ in direction (221° vs 156°) and the canopy wD is +4.3. The canopy segment is only 9 s, so it's weakly determined.
+6. **CloudBASE comparison (Dome, manual wind in `public/2026-11-22/cloudbase-wind.json`, 19 WindPoints).** `wind-diag.ts` replays CloudBASE's interpolation and scores it with the same residual.
+
+   | Segment | Fit | CloudBASE | Zero wind |
+   |---|---|---|---|
+   | Wingsuit, whole segment | 7.6 m/s from 221°, D +3.3; rms 1.34 | mean 5.2 from 217°, D +2.5; rms **0.92** | rms 3.49 |
+   | Canopy, whole segment | 8.5 from 156°, D +4.3; rms 0.35 | mean 2.6 from 257°, D 0; rms 3.32 | rms 3.53 |
+
+   - **Wingsuit:** the constant fit agrees with CloudBASE in direction. CloudBASE scores better overall because it varies in time, which is the argument for keyframes and stage B.
+   - **3 s windows are under-determined.** Horizontal and vertical wind trade off against each other.
+     - Just after exit, CloudBASE has 1–2 m/s horizontal with +6–7 lift. The fit finds 8 m/s with +4–5.
+     - Later windows wander to 285–313° with *negative* wD, and both have lower rms than CloudBASE.
+
+     Short windows need a smoothness and magnitude prior toward the segment solution; their raw rms cannot be trusted.
+   - **Canopy:** CloudBASE's canopy wind scores worse than zero wind (3.32 vs 3.53). Either the manual canopy wind is rough, or our ibexul polar or settle window doesn't match this canopy. It is not usable as canopy ground truth yet.
+
 ## 10. Open questions
 
-1. Do any jumps have a known wind (a forecast, a windsock, or a CloudBASE manual fit) to use as ground truth? Importing the CloudBASE `winddata` for the same tracks would be the best validation.
+1. The Dome now has CloudBASE ground truth (§9.1 finding 6). Are there other tracks with saved CloudBASE winds? Is the Dome canopy-phase wind trustworthy, or was only the wingsuit phase fitted carefully?
 2. Is a dirty-coefficient fit acceptable inside the estimator (§5), or should dirty be fixed per mode?
-3. Should vertical wind be fitted in the wingsuit, or only horizontal, with vertical allowed only where the knobs permit (near terrain)?
+3. Vertical wind: W0 finds lift (+wD) on every wingsuit segment, and CloudBASE agrees on the Dome. Should it be fitted with a prior that decays away from terrain, or as a free per-segment parameter?
 4. Is the speed-vs-direction dip from N/E/D interpolation acceptable (§4)?
 5. Default roll method: decide after W7 data, or switch to `aero` now?
