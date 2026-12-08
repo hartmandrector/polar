@@ -26,7 +26,8 @@ TypeScript + Three.js + Vite + Chart.js + vitest.
 - `docs/POLAR-VISUALIZER.md` — Overall visualizer architecture, coordinate systems, rendering pipeline
 - `docs/CONTROL-SOLVER.md` — GPS control inversion: wingsuit/canopy solvers, gravity correction, moment decomposition view
 - `docs/GPS-VIEWER.md` — GPS flight viewer architecture, data pipeline, dual-scene replay
-- `docs/SENSOR-COMPENSATION-PLAN.md` — Plan (no code yet): wind plumbing, IMU event timing, head lever-arm compensation, modelled deployment swing; Molaire head + belly sensor findings
+- `docs/SENSOR-COMPENSATION-PLAN.md` — Sensor compensation: wind plumbing, IMU event timing, lever arms, head-motion correction, modelled deployment swing (steps 1–5 implemented); Molaire head + belly sensor findings
+- `docs/WIND-ESTIMATOR.md` — Plan (step 6): automatic wind estimation (continuous gradient descent → keyframe fit), mode-aware polar residual, wind sidebar/timeline UI
 - `README.md` — Project overview
 - `OPENCLAW-SETUP.md` — OpenClaw setup plan and workflow documentation
 

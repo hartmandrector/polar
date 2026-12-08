@@ -1,6 +1,6 @@
 # Sensor Compensation, Wind and Deployment Swing — Plan
 
-**Status:** Step 1 (wind plumbing) and step 2 (IMU event timing) done. Planning complete for steps 3, 4 and 5. Last updated 2026-12-08.
+**Status:** Steps 1–5 done (wind plumbing, IMU event timing, lever arms, head-motion correction, modelled deployment swing). Step 6 (wind estimator) planned in [WIND-ESTIMATOR.md](WIND-ESTIMATOR.md).
 **Related:** [GPS-VIEWER.md](GPS-VIEWER.md), [ESKF-ATTITUDE.md](ESKF-ATTITUDE.md), [DEPLOYMENT-ESTIMATION.md](DEPLOYMENT-ESTIMATION.md), [HEAD-POSITION.md](HEAD-POSITION.md), [GPS-PROCESSING-PIPELINE.md](GPS-PROCESSING-PIPELINE.md). Predecessor: `SENSOR-MOUNTING-COMPENSATION-PLAN.md` in the `sensor_fusion_viewer` repo. The version with the reviewer's inline comments is in git history (commit `2d950e9`).
 
 ## Goal
@@ -209,44 +209,91 @@ Both filters are linear, so correcting before smoothing also corrects the derive
 - A zero-arm path returns the exact input velocities; focused tests cover that, NWU→NED signs, attitude interpolation, and uncovered/pre-initialization samples.
 - Live viewer check: correction ran on 21,464/21,465 pormenaz fixes and 26,051/26,052 Molaire-head fixes, with no runtime errors. Canopy changes were small in the sampled intervals (pitch standard deviation improved by about 0.14° on pormenaz and 0.20° on Molaire; bank was essentially unchanged). This confirms the correction is active, but does **not** show a clear visual steadiness improvement yet; revisit the arm/tuning if stronger observable improvement is required.
 
-### 5. Modelled deployment swing
+### 5. Modelled deployment swing — implemented
 
-The pilot's swing during and after opening comes from a pendulum model on every jump.
+The pilot's swing during and after opening comes from a pendulum model on every jump, driven by GPS alone.
 
 **How the speeds drive the swing** (pilot's description):
 
-- A large, fast drop in **horizontal** speed causes the swing. The canopy stops and the pilot keeps going, then swings forward. With strong deceleration the pilot is almost completely belly up at the peak (molaire belly: 70° past hang).
+- A large, fast drop in **horizontal** speed causes the swing. The canopy stops and the pilot keeps going, then swings forward. With strong deceleration the pilot is almost completely belly up at the peak.
 - A drop in **vertical** speed causes little swing. It loads the lines along the hang direction and keeps the pilot near vertical.
 - Less deceleration gives less swing, so the size of the swing can be estimated from how quickly each speed component changes.
 
-In pendulum terms, the pilot hangs along the specific force `f = a − g` (inertial, so wind does not change it). Horizontal deceleration tilts `f` forward and starts the swing. Vertical deceleration only changes `|f|`, which stiffens the pendulum without tilting it. A short, sharp horizontal stop acts as an impulse, so the swing size grows with the horizontal Δv and with how short the stop is.
+In pendulum terms, the pilot hangs along the specific force `f = a − g`. The GPS is on the pilot's head, so `f` is the pilot's own acceleration: during the opening it points almost along the risers, because line tension dwarfs the pilot's drag. Horizontal deceleration tilts `f` and starts the swing. Vertical deceleration only changes `|f|`, which stiffens the pendulum without tilting it. `f` is inertial, so no wind input is needed.
 
-**Approach:**
+**Model** ([deploy-pose.ts](../polar-visualizer/src/gps-viewer/deploy-pose.ts)), from line stretch, in the canopy's symmetry plane:
 
-1. **Diagnostics first.** For each test jump, plot:
-   - horizontal and vertical deceleration through the opening;
-   - the tilt of `f` along the flight direction;
-   - the model's pilot pitch;
-   - the head gyro pitch rate and the ESKF head pitch.
+```text
+Θ'' = −ω² sin(ρ − ρline) − 2ζω ρ'        ρ = Θ − Φ  (pilot pitch relative to the canopy)
+ρline = pitch of f in canopy body axes  (canopyFrameLine; π/2 − θcanopy for 1 g, level canopy)
+Φ     = canopy in-plane attitude, integrated from its body pitch rate
+ω²    = clamp(|f|, 3, 40 m/s²) / L
+```
 
-   Head and body rotate together during the swing (belly evidence), so the head IMU checks the model on every new-firmware jump. The IMU is a check and a calibration source, not an input: the model must work from GPS alone.
-2. **Drive the pendulum with the `f` direction** in the vertical plane of the horizontal deceleration (from ground-referenced GPS, so no wind input is needed), rather than the canopy estimator's attitude plus a fixed hang angle. Check how much the ~1 s GPS smoothing blurs the opening impulse. If it under-predicts the swing, reshape the deceleration in time using the IMU load where available, while keeping the GPS Δv.
-3. **Pendulum length from the mass model** (below).
-4. **Calibrate** the length and damping so the timing and size of the first swing and the decay match the head gyro and the molaire belly pitch. Do this on several jumps, not one, because swings vary a lot.
-5. **Test jumps:**
-   - `2026-11-22`, the November 21 Dome jump: strong wind and a 360° turn on opening. Tune the swing size and timing here with no wind input. **Known limitation:** the heading during and after the 360° (air-relative canopy heading, wind drift) is left for the wind estimator (step 6); revisit this jump once it exists.
-   - molaire: belly pitch reference.
-   - pormenaz: hard flare and a low-force opening.
-   - `2026-11-23`: sensor data now copied in.
-   - 2026-11-03.
+- `L` = `PENDULUM_LENGTH_M` 0.5 m, `ζ` = `ZETA_DEPLOY` 0.2 until full flight, easing to `ZETA_FLIGHT` 0.3 over 3 s.
+- Θ is inertial, so the pilot lags canopy pitching. Damping acts on the rate relative to the canopy, so a steady turn rotates the whole system without loading the swing.
+- **Guards** (the user's rule: never create artifacts): canopy pitch rates above `MAX_CANOPY_RATE` (3 rad/s, estimator jumps) carry the pilot rigidly with the canopy, and the swing from the line is hard-limited to `MAX_SWING_DEG` (100°), so the pilot can never loop.
+- **Visible change:** in steady canopy flight the pilot now hangs along `f` (about vertical), instead of a fixed 80° relative to the canopy attitude, which left the pilot about 20° behind vertical. `HANG_PITCH_DEG` 80 remains only as the nominal pose when there is no deploy timeline.
 
-- **Starting point:** [deploy-pose.ts](../polar-visualizer/src/gps-viewer/deploy-pose.ts) already runs a damped, pitch-only pendulum from line stretch (`PENDULUM_LENGTH_M` 1.0, `ZETA_DEPLOY` 0.4, `HANG_PITCH_DEG` 80).
-- **Equivalent length from the mass model.** A swinging body behaves like a simple pendulum of length `(I/m + d²)/d`, with `d` the riser-to-CG distance and `I` the pitch inertia about the CG. The measured `d` ≈ 0.38 m and typical `I/m` of 0.16–0.27 m² give 0.8–1.1 m, a half-period of 0.9–1.05 s at 1 g. That matches the observed 0.9–1.2 s from load to max swing and the current 1.0 m constant. Compute it from the polar project's mass model instead of a hand-set constant.
-- **Per-jump inputs:** line-stretch time from step 2, GPS velocity and deceleration through the opening, line direction and load from the canopy estimator. No wind input in step 5; wind (step 6) is layered on afterwards.
-- **Calibration:** compare the model's swing against belly torso pitch and the video labels on molaire, matching the timing and size of the first swing and the decay. Re-check on future two-sensor jumps.
-- **Extensions, only if calibration shows the need:** bounded body twist tied to off-heading, a short turn before settling, riser geometry, and a two-body canopy-plus-pilot pendulum. The forward deployment sim in `src/sim/deploy-*.ts` is available for this.
+**Bug found and fixed (2026-11-23, 22:19.5 ≈ t 1339.5 s):** the first f-driven version measured `f` in the canopy heading's vertical plane and worked in Euler pitch. In a steep, fast turn at the end of a 360 (bank −80°, Euler pitch −76°, heading rate ~100°/s), the heading-plane tilt flipped from +27° to −46° in 0.5 s and the pilot's pitch relative to the canopy went 100° → 195° → 92°, i.e. over the top of the canopy. Head-motion correction was not involved (identical with raw GPS). The canopy-frame form above keeps it at 98–126° through that turn. Across every test jump, from LS + 5 s to landing, the pilot's relative pitch now stays within 59–126° with relative rates ≤ 84°/s. A first canopy-frame version without the guards looped on 04-28-25 at ζ 0.3 (canopy attitude jump at line stretch); the guards removed that.
+
+**Remaining artifact, same turn (canopy, not pilot):** at about 270° into that 360 the rendered canopy reverses for about 90°, then snaps back. It comes from the canopy decomposition in the default `blended` roll method, which leans on turn rate; the turn into strong wind makes the ground-referenced acceleration circle far off-centre (like a hard-iron magnetometer error). `roll=aero` (bank from the aerodynamic normal force), followed by re-running the ESKF, removes it, also on the windy Dome canopy replay. Other 360s under canopy don't show it. Deferred to the wind estimator ([WIND-ESTIMATOR.md](WIND-ESTIMATOR.md)), with the default roll method to be revisited there.
+
+**Diagnostics and calibration:** `npx tsx scripts/deploy-swing-diag.ts [jumpId…]` (from `polar-visualizer/`) runs the real `buildDeployPoseSeries`, grid-searches `L` × `ζ_deploy` and writes `scripts/results/deploy-swing.html`.
+
+- Angles are the lean from vertical in the canopy heading plane (+ = swung forward, 0 = hanging upright); times are seconds after line stretch. The model's lean is reported as ρ + θcanopy − 90°.
+- Head = ESKF head up-axis (33.7° mount tilt). Molaire belly = gyro pitch integral, peak minus settled.
+- Cost per jump = `(Δt_peak / 0.2 s)² + (Δt_backswing / 0.3 s)² + (Δbackswing / 15°)²` against the head's first swing. The head peak angle is not scored, because the head looks up at the canopy and over-rotates the body by roughly 40–50°.
+- The Dome jump is reported but not scored: its 360° opening spin makes the heading-plane comparison meaningless.
+
+| Jump | IMU Hz | ΔvH | ΔvD | f tilt peak | Model (L 0.5, ζ 0.2) peak / backswing | Head peak / backswing | Belly excursion |
+|---|---|---|---|---|---|---|---|
+| Dome 2026-11-21 (not scored) | 203 | 9.9 | 1.5 | 50° @ 0.65 | 58° @ 0.85, −24° @ 1.45 | 24° @ 1.10, −120° @ 1.35 | – |
+| 2026-11-22 | 203 | 12.1 | −5.8 | 75° @ 0.35 | 42° @ 1.10, −30° @ 3.05 | 111° @ 1.10, −30° @ 2.85 | – |
+| 2026-11-03 | 101 | 10.9 | 0.8 | 58° @ 0.25 | 53° @ 1.10, −34° @ 3.60 | 87° @ 1.00, −52° @ 3.10 | – |
+| molaire | 101 | 14.8 | 1.2 | 73° @ 0.40 | 37° @ 1.15, −28° @ 3.00 | 119° @ 1.25, −52° @ 3.70 | 59° |
+| pormenaz | 101 | 12.8 | −5.5 | 82° @ 0.40 | 108° @ 0.80, −20° @ 2.65 | 122° @ 1.20, −54° @ 3.20 | – |
+| 04-28-25 | 13 | 12.4 | 3.1 | 78° @ 0.40 | 36° @ 1.15, −28° @ 3.80 | 106° @ 1.10, −38° @ 3.05 | – |
+| 05-04-2025-1 | 13 | 13.2 | 2.5 | 65° @ 0.20 | 55° @ 1.10, −26° @ 2.70 | 109° @ 1.00, −38° @ 3.70 | – |
+
+The original canopy-attitude + 80° model barely swung (−15° to 16°) and settled about 20° behind vertical. Δv is over LS − 1 → LS + 3 s, with the swing plane on the canopy heading.
+
+Calibration cost (sum over the six scored jumps):
+
+| L \ ζ_deploy | 0.05 | 0.1 | 0.2 | 0.3 | 0.4 | 0.6 |
+|---|---|---|---|---|---|---|
+| 0.25 m | 56 | 85 | 82 | 48 | 50 | 48 |
+| 0.40 m | 41 | 49 | 59 | 43 | 44 | 51 |
+| 0.50 m | 47 | 41 | **44** | 43 | 44 | 53 |
+| 0.75 m | 72 | 41 | 46 | 50 | 68 | 75 |
+| 1.00 m | 62 | 58 | 64 | 75 | 80 | 82 |
+| 2.00 m | 110 | 98 | 93 | 93 | 111 | 124 |
+
+Findings:
+
+- **The pilot lags the force by about 0.8 s.** `f` tilt peaks 0.2–0.4 s after line stretch; the head peaks at 1.0–1.25 s. The calibrated pendulum reproduces this (0.8–1.15 s).
+- **The f tilt ranks the swings; ΔvH alone does not.** The Dome jump's strong vertical deceleration (10.8 m/s²) kept `f` nearer vertical, matching the pilot's description.
+- **Size is plausible.** The model peaks at 36–58° on most jumps (molaire 37° against a 59° belly excursion), so it errs small. Pormenaz reaches 108° because the pilot follows that canopy's fast pitching at opening (head 122°).
+- **The cost surface is flat** around L 0.4–0.75 m, ζ 0.1–0.4 (41–59). ζ 0.2 sits in the middle of it.
+- **The effective length is shorter than the mass-model estimate.** `(I/m + d²)/d` gives 0.8–1.1 m, but 0.5 m fits the timing best. `L` is an effective constant that also absorbs the ~1 s GPS smoothing of the opening impulse and the canopy-pilot coupling, so it stays hand-set rather than computed from the mass model.
+- **Settled lean** is −3° to 5° on every jump, close to the head average.
+- **Post-swing ringing** (lean std over LS + 5…12 s) is 7–11° with `ZETA_FLIGHT` 0.3, well below the head's 10–42°, which includes looking around. Damping changes it only modestly, because the ringing is forced by wiggles in the GPS `f`.
+**Test jumps:**
+
+- `2026-11-22`, the November 21 Dome jump: strong wind and a 360° turn on opening. **Known limitation:** the heading during and after the 360° (air-relative canopy heading, wind drift) is left for the wind estimator (step 6); revisit this jump once it exists.
+- molaire: belly pitch reference.
+- pormenaz: hard flare and a low-force opening.
+- `2026-11-23`, 2026-11-03, 04-28-25, 05-04-2025-1.
+
+**Not done, only if needed later:**
+
+- Reshaping the GPS deceleration in time with the IMU load (keeping the GPS Δv). The timing already matches without it.
+- Bounded body twist tied to off-heading, a short turn before settling, riser geometry, and a two-body canopy-plus-pilot pendulum. The forward deployment sim in `src/sim/deploy-*.ts` is available for this.
+- Re-check on future two-sensor jumps.
 
 ### 6. Wind estimator
+
+> **Detailed plan: [WIND-ESTIMATOR.md](WIND-ESTIMATOR.md)** (two-stage continuous → keyframe fit, mode-aware polar residual, sidebar/timeline UI, phases W0–W7). The notes below are the original sketch.
 
 Estimate wind the way a drone does: the difference between the air velocity the polar implies from the measured aerodynamic force and the GPS ground velocity.
 
