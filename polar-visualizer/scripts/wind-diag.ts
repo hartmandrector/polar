@@ -236,6 +236,22 @@ function cloudbaseWind(cb: CbPoint[], epochMs: number): [number, number, number]
   return [speed * Math.cos(dir) * Math.cos(inc), speed * Math.sin(dir) * Math.cos(inc), -speed * Math.sin(inc)]
 }
 
+type WindFn = (epochMs: number) => [number, number, number]
+
+/** wingsuit-kalman-filter export (public/<dir>/kf-wind.csv: epoch_ms,wN,wE,wD); held at the ends. */
+function kfWindFn(csv: string): WindFn {
+  const rows = csv.trim().split(/\r?\n/).slice(1).map(l => l.split(',').map(Number))
+  return (ms) => {
+    if (ms <= rows[0][0]) return [rows[0][1], rows[0][2], rows[0][3]]
+    const last = rows[rows.length - 1]
+    if (ms >= last[0]) return [last[1], last[2], last[3]]
+    let lo = 0, hi = rows.length - 1
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (rows[m][0] <= ms) lo = m; else hi = m }
+    const a = rows[lo], b = rows[hi], u = (ms - a[0]) / (b[0] - a[0])
+    return [1, 2, 3].map(c => a[c] + u * (b[c] - a[c])) as [number, number, number]
+  }
+}
+
 function costPerSample(f: DistField, samples: Sample[], winds: [number, number, number][]): number {
   let sum = 0
   samples.forEach((s, i) => {
@@ -250,12 +266,12 @@ function costPerSample(f: DistField, samples: Sample[], winds: [number, number, 
 
 interface SegResult {
   mode: string; n: number; t0: number; t1: number; fit: Fit; field: DistField; ssBest: { x: number; y: number }[]; ss0: { x: number; y: number }[]
-  cb?: { cost: number; mean: [number, number, number]; ss: { x: number; y: number }[] }
+  ext: { name: string; cost: number; mean: [number, number, number]; ss: { x: number; y: number }[] }[]
 }
 interface JumpResult {
   id: string; segs: SegResult[]
   windows: { t: number; wN: number; wE: number; c: number; c0: number; turn: number }[]
-  cbCompare: { mode: string; t: number; fit: number[]; cFit: number; cb: number[]; cCb: number; c0: number }[]
+  cbCompare: { mode: string; t: number; fit: number[]; cFit: number; ext: { name: string; w: number[]; c: number }[]; c0: number }[]
 }
 
 console.log('Building polar distance fields…')
@@ -281,19 +297,23 @@ function analyse(j: Jump): JumpResult | null {
 
   const cbPath = path.join(PUBLIC, j.dir, 'cloudbase-wind.json')
   const cbPoints: CbPoint[] | null = fs.existsSync(cbPath) ? JSON.parse(fs.readFileSync(cbPath, 'utf8')).winddata : null
+  const kfPath = path.join(PUBLIC, j.dir, 'kf-wind.csv')
+  const sources: { name: string; at: WindFn }[] = []
+  if (cbPoints) sources.push({ name: 'CloudBASE', at: ms => cloudbaseWind(cbPoints, ms) })
+  if (fs.existsSync(kfPath)) sources.push({ name: 'filter', at: kfWindFn(fs.readFileSync(kfPath, 'utf8')) })
+  const windsOf = (src: { at: WindFn }, ss: Sample[]) => ss.map(s => src.at(pipe.startEpochMs + s.t * 1000))
+  const meanOf = (winds: [number, number, number][]) => [0, 1, 2].map(c => winds.reduce((a, w) => a + w[c], 0) / winds.length) as [number, number, number]
 
   const segs: SegResult[] = []
   for (const [mode, samples, field] of [['wingsuit', ws, WS_FIELD], ['canopy', cp, CP_FIELD]] as const) {
     if (samples.length < 20) continue
     const fit = fitConstant(field, samples)
-    let cb: SegResult['cb']
-    if (cbPoints) {
-      const winds = samples.map(s => cloudbaseWind(cbPoints, pipe.startEpochMs + s.t * 1000))
-      const mean = [0, 1, 2].map(c => winds.reduce((a, w) => a + w[c], 0) / winds.length) as [number, number, number]
-      cb = { cost: costPerSample(field, samples, winds), mean, ss: samples.map((s, i) => sampleSS(s, ...winds[i])) }
-    }
+    const ext = sources.map(src => {
+      const winds = windsOf(src, samples)
+      return { name: src.name, cost: costPerSample(field, samples, winds), mean: meanOf(winds), ss: samples.map((s, i) => sampleSS(s, ...winds[i])) }
+    })
     segs.push({
-      mode, n: samples.length, t0: samples[0].t, t1: samples[samples.length - 1].t, fit, field, cb,
+      mode, n: samples.length, t0: samples[0].t, t1: samples[samples.length - 1].t, fit, field, ext,
       ssBest: samples.map(s => sampleSS(s, fit.wN, fit.wE, fit.wD)),
       ss0: samples.map(s => sampleSS(s, 0, 0, 0)),
     })
@@ -310,16 +330,15 @@ function analyse(j: Jump): JumpResult | null {
     }
   }
   const cbCompare: JumpResult['cbCompare'] = []
-  if (cbPoints) {
+  if (sources.length) {
     for (const [mode, samples, field] of [['wingsuit', ws, WS_FIELD], ['canopy', cp, CP_FIELD]] as const) {
       if (samples.length < 20) continue
       for (let a = samples[0].t; a + CB_WIN <= samples[samples.length - 1].t + 1e-6; a += CB_WIN) {
         const w = samples.filter(s => s.t >= a && s.t < a + CB_WIN)
         if (w.length < 10) continue
         const f = fitConstant(field, w, false)
-        const winds = w.map(s => cloudbaseWind(cbPoints, pipe.startEpochMs + s.t * 1000))
-        const cb = [0, 1, 2].map(c => winds.reduce((acc, x) => acc + x[c], 0) / winds.length)
-        cbCompare.push({ mode, t: a + CB_WIN / 2, fit: [f.wN, f.wE, f.wD], cFit: f.cost, cb, cCb: costPerSample(field, w, winds), c0: f.cost0 })
+        const ext = sources.map(src => { const winds = windsOf(src, w); return { name: src.name, w: meanOf(winds), c: costPerSample(field, w, winds) } })
+        cbCompare.push({ mode, t: a + CB_WIN / 2, fit: [f.wN, f.wE, f.wD], cFit: f.cost, ext, c0: f.cost0 })
       }
     }
   }
@@ -340,9 +359,9 @@ for (const j of JUMPS.filter(j => !only.length || only.includes(j.id))) {
     console.log(`  ${s.mode.padEnd(8)} n=${String(s.n).padStart(4)}  t ${s.t0.toFixed(0)}–${s.t1.toFixed(0)} s  wind N ${f.wN.toFixed(2)} E ${f.wE.toFixed(2)} D ${f.wD.toFixed(1)}`
       + `  = ${spd.toFixed(1)} m/s from ${fromDir(f.wN, f.wE).toFixed(0)}°  rms ${Math.sqrt(f.cost).toFixed(2)} (zero wind ${Math.sqrt(f.cost0).toFixed(2)}) m/s`
       + `  spread ±N ${f.spreadN} ±E ${f.spreadE}`)
-    if (s.cb) {
-      const [cN, cE, cD] = s.cb.mean
-      console.log(`  ${''.padEnd(8)} CloudBASE mean N ${cN.toFixed(2)} E ${cE.toFixed(2)} D ${cD.toFixed(1)}  = ${Math.hypot(cN, cE).toFixed(1)} m/s from ${fromDir(cN, cE).toFixed(0)}°  rms ${Math.sqrt(s.cb.cost).toFixed(2)} m/s`)
+    for (const e of s.ext) {
+      const [cN, cE, cD] = e.mean
+      console.log(`  ${''.padEnd(8)} ${e.name.padEnd(9)} mean N ${cN.toFixed(2)} E ${cE.toFixed(2)} D ${cD.toFixed(1)}  = ${Math.hypot(cN, cE).toFixed(1)} m/s from ${fromDir(cN, cE).toFixed(0)}°  rms ${Math.sqrt(e.cost).toFixed(2)} m/s`)
     }
   }
   for (const w of r.windows) {
@@ -350,7 +369,7 @@ for (const j of JUMPS.filter(j => !only.length || only.includes(j.id))) {
   }
   for (const c of r.cbCompare) {
     const fmt = (w: number[]) => `${Math.hypot(w[0], w[1]).toFixed(1).padStart(4)} from ${fromDir(w[0], w[1]).toFixed(0).padStart(3)}° D ${w[2].toFixed(1).padStart(4)}`
-    console.log(`    ${c.mode.padEnd(8)} ${c.t.toFixed(0).padStart(5)} s  fit ${fmt(c.fit)} rms ${Math.sqrt(c.cFit).toFixed(2)}  |  CloudBASE ${fmt(c.cb)} rms ${Math.sqrt(c.cCb).toFixed(2)}  | zero rms ${Math.sqrt(c.c0).toFixed(2)}`)
+    console.log(`    ${c.mode.padEnd(8)} ${c.t.toFixed(0).padStart(5)} s  fit ${fmt(c.fit)} rms ${Math.sqrt(c.cFit).toFixed(2)}  |  ${c.ext.map(e => `${e.name} ${fmt(e.w)} rms ${Math.sqrt(e.c).toFixed(2)}`).join('  |  ')}  | zero rms ${Math.sqrt(c.c0).toFixed(2)}`)
   }
 }
 
@@ -376,6 +395,9 @@ function heatmap(f: Fit): string {
   return svg
 }
 
+const EXT_COL = ['rgba(20,160,60,0.6)', 'rgba(230,140,0,0.6)']
+const EXT_NAME = ['green', 'orange']
+
 function scatter(s: SegResult): string {
   const W = 300, H = 260
   const xs = s.mode === 'canopy' ? 25 : 70, ys = s.mode === 'canopy' ? 15 : 50
@@ -385,8 +407,8 @@ function scatter(s: SegResult): string {
   const dots = (arr: { x: number; y: number }[], col: string) => arr.filter((_, i) => i % 2 === 0)
     .filter(p => p.x >= 0 && p.x <= xs && p.y >= 0 && p.y <= ys)
     .map(p => `<circle cx="${X(p.x).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="1.3" fill="${col}"/>`).join('')
-  svg += dots(s.ss0, 'rgba(220,60,60,0.5)') + dots(s.ssBest, 'rgba(30,90,220,0.6)') + (s.cb ? dots(s.cb.ss, 'rgba(20,160,60,0.6)') : '')
-  svg += `<text x="32" y="${H - 6}">vxs 0–${xs} m/s →, vys ↓ 0–${ys} (ρ ${RHO_REF}); red = zero wind, blue = best${s.cb ? ', green = CloudBASE' : ''}</text></svg>`
+  svg += dots(s.ss0, 'rgba(220,60,60,0.5)') + dots(s.ssBest, 'rgba(30,90,220,0.6)') + s.ext.map((e, i) => dots(e.ss, EXT_COL[i % EXT_COL.length])).join('')
+  svg += `<text x="32" y="${H - 6}">vxs 0–${xs} m/s →, vys ↓ 0–${ys} (ρ ${RHO_REF}); red = zero wind, blue = best${s.ext.map((e, i) => `, ${EXT_NAME[i % EXT_NAME.length]} = ${e.name}`).join('')}</text></svg>`
   return svg
 }
 
@@ -410,10 +432,10 @@ let html = `<!doctype html><meta charset="utf-8"><title>Wind diagnostics (W0)</t
 <h1>Wind estimator — W0 residual diagnostics</h1>
 <p>Constant-wind fit per segment. Residual = distance of the wind-corrected sustained speeds (ρ_ref ${RHO_REF}) to the polar family
 (wingsuit: a5segments, pitch throttle −1…1; canopy: ibexul, brakes 0…1, front risers). Cost = mean min(d², ${CAP}²). Wind is the "from" convention (air = ground + w).</p>
-<table><tr><th>jump</th><th>mode</th><th>n</th><th>wN</th><th>wE</th><th>wD</th><th>|w|</th><th>from°</th><th>rms best</th><th>rms zero</th><th>rms CloudBASE</th><th>spread N/E</th></tr>`
+<table><tr><th>jump</th><th>mode</th><th>n</th><th>wN</th><th>wE</th><th>wD</th><th>|w|</th><th>from°</th><th>rms best</th><th>rms zero</th><th>rms CloudBASE</th><th>rms filter</th><th>spread N/E</th></tr>`
 for (const r of results) for (const s of r.segs) {
   const f = s.fit
-  html += `<tr><td style="text-align:left">${r.id}</td><td style="text-align:left">${s.mode}</td><td>${s.n}</td><td>${f.wN.toFixed(2)}</td><td>${f.wE.toFixed(2)}</td><td>${f.wD.toFixed(1)}</td><td>${Math.hypot(f.wN, f.wE).toFixed(1)}</td><td>${fromDir(f.wN, f.wE).toFixed(0)}</td><td>${Math.sqrt(f.cost).toFixed(2)}</td><td>${Math.sqrt(f.cost0).toFixed(2)}</td><td>${s.cb ? Math.sqrt(s.cb.cost).toFixed(2) : '—'}</td><td>±${f.spreadN} / ±${f.spreadE}</td></tr>`
+  html += `<tr><td style="text-align:left">${r.id}</td><td style="text-align:left">${s.mode}</td><td>${s.n}</td><td>${f.wN.toFixed(2)}</td><td>${f.wE.toFixed(2)}</td><td>${f.wD.toFixed(1)}</td><td>${Math.hypot(f.wN, f.wE).toFixed(1)}</td><td>${fromDir(f.wN, f.wE).toFixed(0)}</td><td>${Math.sqrt(f.cost).toFixed(2)}</td><td>${Math.sqrt(f.cost0).toFixed(2)}</td>${['CloudBASE', 'filter'].map(n => { const e = s.ext.find(x => x.name === n); return `<td>${e ? Math.sqrt(e.cost).toFixed(2) : '—'}</td>` }).join('')}<td>±${f.spreadN} / ±${f.spreadE}</td></tr>`
 }
 html += `</table>`
 for (const r of results) {
