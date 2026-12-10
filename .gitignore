@@ -61,3 +61,6 @@ polar-visualizer/public/models/Corvid 2 Hartman.gltf
 
 # VS Code MCP config
 .vscode/mcp.json
+
+# Playwright MCP browser logs/screenshots
+.playwright-mcp/
