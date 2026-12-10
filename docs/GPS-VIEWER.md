@@ -14,7 +14,7 @@ The GPS viewer bridges the gap between the theoretical aerodynamic model and rea
 - Moment arcs (pitch, roll, yaw) from the segment model
 - Control inversion solver — estimates pilot inputs from measured angular accelerations
 - Head sensor fusion — quaternion overlay from FlySight fused IMU data, or the in-app ESKF run on raw `SENSOR.CSV`
-- Sensor compensation — head-motion (lever-arm) correction of GNSS velocity, IMU-refined exit and line-stretch timing (see [SENSOR-COMPENSATION-PLAN.md](SENSOR-COMPENSATION-PLAN.md))
+- Sensor compensation — IMU-refined exit and line-stretch timing; head-motion (lever-arm) correction of GNSS velocity is implemented but **off by default** (`?headMotion=1`) (see [SENSOR-COMPENSATION-PLAN.md](SENSOR-COMPENSATION-PLAN.md))
 - Wind — 3-D time-varying wind field; airspeed = ground velocity + wind, from a selectable source (CloudBASE pull, filter or polar-fit estimate, URL)
 - Deployment sequence rendering with a GPS-driven pilot pendulum
 - Keyframe camera editor for video production
@@ -30,18 +30,18 @@ The primary input is a FlySight 2 CSV (`TRACK.CSV`) containing GNSS fixes:
 - Timestamps at 5–20 Hz
 
 Optional:
-- raw `SENSOR.CSV` beside the track — runs the in-app ESKF (head attitude, head-motion correction, IMU event timing);
+- raw `SENSOR.CSV` beside the track — runs the in-app ESKF (head attitude, IMU event timing; head-motion correction only with `?headMotion=1`);
 - fused sensor CSV (`SENSOR_fused_fusion.csv`) with IMU quaternions for the head overlay (older recordings);
 - a wind source (see [Wind](#wind)).
 
 ### Processing Stages
 
 ```
-TRACK.CSV ─(head-motion correction, once the ESKF has run)→ parse → smooth → wind → derive rates
+TRACK.CSV ─(head-motion correction, only with ?headMotion=1)→ parse → smooth → wind → derive rates
           → decompose forces → match AOA → solve controls
 ```
 
-0. **Head-motion correction.** When the ESKF has run, `v_neck = v_sensor − R(ω × r)` is subtracted from the raw GNSS velocity *before* smoothing (`head-motion-correction.ts`, arm from `lever-arms.ts`), and the track is re-processed. Both filters are linear, so the derived accelerations are corrected consistently.
+0. **Head-motion correction (off by default).** With `?headMotion=1`, once the ESKF has run, `v_neck = v_sensor − R(ω × r)` is subtracted from the raw GNSS velocity *before* smoothing (`head-motion-correction.ts`, arm from `lever-arms.ts`), and the track is re-processed. Both filters are linear, so the derived accelerations are corrected consistently. Disabled by default after testing: the rigid head/neck model is not good enough yet and it added more artifacts than it removed.
 
 1. **Parse & smooth.** Raw GPS positions and velocities are parsed and smoothed (SG windows 21, 11, 7; 21-point least-squares slope) to reduce GNSS noise.
 
@@ -172,7 +172,7 @@ The **Head model** selector picks the orientation source: **Fused CSV** (sensor_
 - Time base: `tPipeline = (tSensor·1000 + offsetMs − startEpochMs) / 1000`.
 - The replay runs in `eskf-worker.ts` (≈25–35 s for 20 min at 200 Hz), with progress, Cancel, and a cache of 2 results. `eskf-head-adapter.ts` converts the result to `HeadSensorPoint[]` at 50 Hz, using the fused-CSV export conventions and auto-alignment. The last result is exposed as `window.__polarEskf`.
 - Parity: `src/tests/eskf-parity.test.ts` compares against `src/tests/fixtures/dome-2026-11-21.eskf-ref.json`. The source CSVs are not committed; the test reads their paths from the fixture or from `ESKF_PARITY_SENSOR`/`ESKF_PARITY_TRACK`, and skips when they are absent.
-- The ESKF itself is unchanged; its result feeds the **head-motion correction** (stage 0 above, arm from [lever-arms.ts](../polar-visualizer/src/gps-viewer/lever-arms.ts): sensor → neck pivot → riser → CG, measured/estimated flags, `standing`/`canopy` postures, 33.7° mount tilt) and **IMU event timing** (see [Anchors and Timing](#anchors-and-timing)). Nothing feeds back into the filter.
+- The ESKF itself is unchanged; its result feeds **IMU event timing** (see [Anchors and Timing](#anchors-and-timing)) and, only with `?headMotion=1`, the **head-motion correction** (stage 0 above, arm from [lever-arms.ts](../polar-visualizer/src/gps-viewer/lever-arms.ts): sensor → neck pivot → riser → CG, measured/estimated flags, `standing`/`canopy` postures, 33.7° mount tilt). Nothing feeds back into the filter.
 - Not done: magnetometer calibration. Old-firmware files without device quaternions fall back to a level + North seed, and the UI warns that heading is unreliable; they get neither correction nor IMU timing.
 
 ### Auto-Load and Captures
@@ -243,7 +243,7 @@ The **Wind source** dropdown (sidebar, under Roll Method) fetches or computes th
 | Kalman filter (estimate) | `kf-wind.csv`; computed on demand by `scripts/kf-wind-export.ts` (wingsuit-kalman-filter, wingsuit phase only) |
 | Polar fit (estimate) | `polarfit-wind.json`; one constant per phase from `scripts/wind-diag.ts --export` |
 
-↻ re-pulls / re-estimates. Pull and estimate sources need a track served from `public/`. Changing the source re-runs the track (ESKF cached) and keeps the playhead; the status line shows the mean wind over the span the source covers. The selection is saved in capture sessions and as `windSource=` / `cbTrack=` URL params. The default stays `none` (or `url`) until we settle on one. Plan, diagnostics (`scripts/wind-diag.ts`) and findings: [WIND-ESTIMATOR.md](WIND-ESTIMATOR.md).
+↻ re-pulls / re-estimates. Pull and estimate sources need a track served from `public/`. Changing the source re-runs the track (ESKF cached) and keeps the playhead; the status line shows the mean wind over the span the source covers. The selection is saved in capture sessions and as `windSource=` / `cbTrack=` / `wind=` URL params, including frame-capture URLs. The headless capture browser has no CloudBASE sign-in, so it falls back to the cached `cloudbase-wind.json`. Every successful pull from your own browser refreshes that cache. The default stays `none` (or `url`) until we settle on one. Plan, diagnostics (`scripts/wind-diag.ts`) and findings: [WIND-ESTIMATOR.md](WIND-ESTIMATOR.md).
 
 ## Exit Pose (Ground → Flight)
 
@@ -284,6 +284,7 @@ The capture system serializes the complete viewer state into URL parameters for 
 | `kf` | `1` | Keyframe mode enabled (0/1) |
 | `keyframes` | `<base64>` | Full keyframe data as base64 JSON |
 | `head` / `eskfSensor` / `gpsShift` | `eskf` / `…/SENSOR.CSV` / `0` | Head source, ESKF sensor file, ESKF GPS shift |
+| `headMotion` | `1` | Opt in to the head-motion (lever-arm) GNSS correction (off by default) |
 | `lsOffset` / `pcLead` | `0.5` / `1.8` | Deploy timing overrides |
 | `wind` / `windSource` / `cbTrack` | `2,-1,0` / `cloudbase` / `<uuid>` | Wind field and source |
 
@@ -341,7 +342,7 @@ Default is `blended`, which gives accurate roll during deployment (when brakes a
 | `gps/wind-model.ts` | Wind field model, interpolation, CloudBASE / series / JSON converters |
 | `gps/sensor-csv.ts`, `gps/time-sync.ts` | Raw SENSOR.CSV parsing, `$TIME` sync with whole-second resolution |
 | `eskf-pipeline.ts`, `eskf-worker.ts`, `eskf-client.ts`, `eskf-head-adapter.ts` | In-app ESKF run, worker + cache, head adapter |
-| `head-motion-correction.ts` | Lever-arm correction of GNSS velocity from the ESKF |
+| `head-motion-correction.ts` | Lever-arm correction of GNSS velocity from the ESKF (off unless `?headMotion=1`) |
 | `lever-arms.ts` | Sensor / neck / riser / CG geometry, postures |
 | `imu-event-detector.ts`, `exit-detector.ts` | IMU-refined line stretch / push-off; GPS exit detection |
 | `deploy-replay.ts`, `deploy-pose.ts`, `deploy-chain.ts`, `deploy-slider.ts` | Deploy anchors, pilot pendulum, PC/bridle/bag chain, slider |

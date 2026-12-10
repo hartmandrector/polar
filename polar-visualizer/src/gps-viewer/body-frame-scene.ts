@@ -538,6 +538,8 @@ export class BodyFrameScene {
     const showCanopyAero = (isPostLineStretch || (canopyPhase && !this.deployTimeline)) && !isPreLineStretch
     const origin = new THREE.Vector3(0, 0, 0)
     if (!showCanopyAero) {
+      // Prescribed ground / exit pose: airflow from the pilot's actual attitude
+      this.aeroOverlay.attitudeQuat = (exitPose || isGround) ? bodyQuat.clone() : undefined
       this.aeroOverlay.update(pt, origin)
       this.canopyAeroOverlay.hide()
     } else if (effectiveCs) {

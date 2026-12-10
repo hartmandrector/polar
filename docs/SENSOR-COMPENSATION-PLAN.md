@@ -1,6 +1,6 @@
 # Sensor Compensation, Wind and Deployment Swing — Plan
 
-**Status:** Steps 1–5 done (wind plumbing, IMU event timing, lever arms, head-motion correction, modelled deployment swing). Step 6 (wind estimator) planned in [WIND-ESTIMATOR.md](WIND-ESTIMATOR.md).
+**Status:** Steps 1–5 done (wind plumbing, IMU event timing, lever arms, head-motion correction, modelled deployment swing). Head-motion correction is **disabled by default** after testing (opt in with `?headMotion=1`, see step 4). Step 6 (wind estimator) planned in [WIND-ESTIMATOR.md](WIND-ESTIMATOR.md).
 **Related:** [GPS-VIEWER.md](GPS-VIEWER.md), [ESKF-ATTITUDE.md](ESKF-ATTITUDE.md), [DEPLOYMENT-ESTIMATION.md](DEPLOYMENT-ESTIMATION.md), [HEAD-POSITION.md](HEAD-POSITION.md), [GPS-PROCESSING-PIPELINE.md](GPS-PROCESSING-PIPELINE.md). Predecessor: `SENSOR-MOUNTING-COMPENSATION-PLAN.md` in the `sensor_fusion_viewer` repo. The version with the reviewer's inline comments is in git history (commit `2d950e9`).
 
 ## Goal
@@ -186,7 +186,9 @@ Measured with a ruler, in head/body axes (forward, right, down):
 - The ESKF needs `r` in **sensor** axes, so the helmet mount rotation (sensor axes → head axes) is applied from the existing estimate.
 - Each recording has 15–20 minutes of ground head-turning that can fit sensor → neck as a cross-check.
 
-### 4. Head-motion correction — implemented
+### 4. Head-motion correction — implemented, disabled by default
+
+**Disabled (2026-12-09)** after extensive testing on the stored jumps: the rigid head-on-a-fixed-neck model is not sophisticated enough yet, and the correction introduced more artifacts than it removed. The code is kept; `?headMotion=1` re-enables it for experiments. Revisit once there is a better head/neck/torso model (e.g. separate head and torso rotation, validated arm lengths).
 
 With `r` the arm from the sensor to the neck pivot in sensor axes, `ω` the head gyro rate and `R` the ESKF attitude:
 

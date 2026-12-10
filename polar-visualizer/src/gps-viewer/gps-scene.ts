@@ -603,6 +603,8 @@ export class GPSScene {
       : new THREE.Vector3(0, 0, 0)
     const origin = new THREE.Vector3(0, 0, 0)  // canopy stays at GLB bbox centre
     if (!showCanopyAero) {
+      // Prescribed ground / exit pose: airflow from the pose the GLB is drawn in
+      this.aeroOverlay.attitudeQuat = (exitPose || isGround) ? this.model.quaternion.clone() : undefined
       this.aeroOverlay.update(pt, wsAeroOrigin)
       this.canopyAeroOverlay.hide()
     } else if (effectiveCs) {

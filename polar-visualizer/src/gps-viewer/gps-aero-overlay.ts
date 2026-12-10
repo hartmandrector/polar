@@ -12,6 +12,7 @@
 import * as THREE from 'three'
 import {
   evaluateAeroForcesDetailed,
+  computeWindFrameNED,
   defaultControls,
   type SegmentAeroResult,
   type SystemForces,
@@ -19,7 +20,7 @@ import {
 } from '../polar/aero-segment'
 import type { AeroSegment, SegmentControls } from '../polar/continuous-polar'
 import type { GPSPipelinePoint } from '../gps/types'
-import { bodyToInertialQuat, nedToThreeJS } from '../viewer/frames'
+import { bodyToInertialQuat, nedToThreeJS, threeJSToNed } from '../viewer/frames'
 import { CurvedArrow } from '../viewer/curved-arrow'
 import { CMArrow } from '../viewer/cm-arrow'
 import type { AxisMoments, CanopyControlMap } from './moment-types'
@@ -120,6 +121,14 @@ export class GPSAeroOverlay {
    */
   axesQuat?: THREE.Quaternion
   inertialQuat?: THREE.Quaternion
+
+  /**
+   * Prescribed body→inertial attitude of the rendered pilot (ground standing, exit lean /
+   * push-off), where the pose is not the one the GPS aero extraction solved. When set, the
+   * body airflow is the wind-corrected air velocity rotated into these axes (α, β follow,
+   * incl. reverse flow) instead of being rebuilt from the extracted α with β = 0.
+   */
+  attitudeQuat?: THREE.Quaternion
 
   /** When true, skip body-to-inertial rotation (vectors stay in body frame) */
   bodyFrame = false
@@ -259,18 +268,26 @@ export class GPSAeroOverlay {
     const d = this.canopyDisplacementNED
     const cg: Vec3NED = { x: cfg.cgMeters.x - d.x, y: cfg.cgMeters.y - d.y, z: cfg.cgMeters.z - d.z }
 
-    // Build body velocity from GPS airspeed + orientation
-    // u = V·cos(α)·cos(β), v = V·sin(β), w = V·sin(α)·cos(β)
     const V = pt.processed.airspeed
     const ov = this.aeroOverrides
-    const alpha = ov?.aoa ?? pt.aero.aoa       // radians
-    const beta = 0                   // TODO: sideslip from pipeline when available
-    const cosA = Math.cos(alpha), sinA = Math.sin(alpha)
-    const cosB = Math.cos(beta),  sinB = Math.sin(beta)
-    const bodyVel: Vec3NED = {
-      x: V * cosA * cosB,
-      y: V * sinB,
-      z: V * sinA * cosB,
+    const attitude = ov ? undefined : this.attitudeQuat
+    let alpha: number, beta: number, bodyVel: Vec3NED
+    if (attitude) {
+      // Prescribed pose: rotate the inertial air velocity into the body axes
+      const air = { x: pt.processed.airN, y: pt.processed.airE, z: pt.processed.airD }
+      bodyVel = threeJSToNed(nedToThreeJS(air).applyQuaternion(attitude.clone().invert()))
+      alpha = Math.atan2(bodyVel.z, bodyVel.x)
+      beta = V > 1e-6 ? Math.asin(Math.max(-1, Math.min(1, bodyVel.y / V))) : 0
+    } else {
+      // Build body velocity from GPS airspeed + extracted α
+      // u = V·cos(α)·cos(β), v = V·sin(β), w = V·sin(α)·cos(β)
+      alpha = ov?.aoa ?? pt.aero.aoa       // radians
+      beta = 0                   // TODO: sideslip from pipeline when available
+      bodyVel = {
+        x: V * Math.cos(alpha) * Math.cos(beta),
+        y: V * Math.sin(beta),
+        z: V * Math.sin(alpha) * Math.cos(beta),
+      }
     }
 
     // Body rates from pipeline
@@ -406,24 +423,23 @@ export class GPSAeroOverlay {
       ? this.axesQuat.clone()
       : this.bodyFrame
       ? new THREE.Quaternion()
+      : attitude
+      ? attitude.clone()
       : bodyToInertialQuat(
           ov?.roll ?? pt.aero.roll,
           ov?.theta ?? pt.aero.theta,
           ov?.psi ?? pt.aero.psi,
         )
 
-    // Wind frame directions in body NED
-    // Body airflow: V_hat = (cos(α), 0, sin(α)) in xz plane
-    // Drag opposes airflow: (-cos(α), 0, -sin(α))
-    // Lift perpendicular to airflow toward "up" (-z): (sin(α), 0, -cos(α))
-    const liftDirNED = new THREE.Vector3(sinA, 0, -cosA)
-    const dragDirNED = new THREE.Vector3(-cosA, 0, -sinA)
-    const sideDirNED = new THREE.Vector3(0, 1, 0)
+    // Wind frame directions in body NED — same decomposition as the segment model
+    // (drag opposes the airflow, lift ⊥ airflow toward body "up", side = wind × lift)
+    const wf = computeWindFrameNED(alpha * 180 / Math.PI, beta * 180 / Math.PI)
+    const negWind = { x: -wf.windDir.x, y: -wf.windDir.y, z: -wf.windDir.z }
 
     // Convert to scene frame
-    const liftDirWorld = nedToThreeJS(vToObj(liftDirNED)).applyQuaternion(bodyQuat).normalize()
-    const dragDirWorld = nedToThreeJS(vToObj(dragDirNED)).applyQuaternion(bodyQuat).normalize()
-    const sideDirWorld = nedToThreeJS(vToObj(sideDirNED)).applyQuaternion(bodyQuat).normalize()
+    const liftDirWorld = nedToThreeJS(wf.liftDir).applyQuaternion(bodyQuat).normalize()
+    const dragDirWorld = nedToThreeJS(negWind).applyQuaternion(bodyQuat).normalize()
+    const sideDirWorld = nedToThreeJS(wf.sideDir).applyQuaternion(bodyQuat).normalize()
 
     // Per-segment arrows
     for (let i = 0; i < cfg.segments.length && i < this.segArrows.length; i++) {
@@ -540,7 +556,7 @@ export class GPSAeroOverlay {
     const accelThree = nedToThreeJS(accelNED)
     if (this.bodyFrame) {
       // Rotate inertial acceleration into body frame: q_inv = inverse(body→inertial)
-      const inertialToBody = (this.inertialQuat ?? bodyToInertialQuat(
+      const inertialToBody = (this.inertialQuat ?? attitude ?? bodyToInertialQuat(
         ov?.roll ?? pt.aero.roll,
         ov?.theta ?? pt.aero.theta,
         ov?.psi ?? pt.aero.psi,
@@ -641,9 +657,4 @@ export class GPSAeroOverlay {
   /** Show/hide entire overlay */
   set visible(v: boolean) { this.group.visible = v }
   get visible() { return this.group.visible }
-}
-
-// Utility: THREE.Vector3 → {x,y,z} for nedToThreeJS
-function vToObj(v: THREE.Vector3): { x: number; y: number; z: number } {
-  return { x: v.x, y: v.y, z: v.z }
 }

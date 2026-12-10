@@ -1555,8 +1555,13 @@ async function runEskfIfReady(): Promise<boolean> {
   }
 }
 
+/** Head-motion (lever-arm) GPS correction is off by default: the head/neck model is not
+ *  good enough yet and it added more artifacts than it removed. `?headMotion=1` opts in. */
+const HEAD_MOTION_CORRECTION = new URLSearchParams(window.location.search).get('headMotion') === '1'
+
 function applyHeadMotionCorrection(eskf: PolarEskfResult): void {
   if (!result || !loadedTrackText || !activePipelineConfig || result.format !== 'flysight') return
+  if (!HEAD_MOTION_CORRECTION) return
   if (!eskf.inputs.hasDeviceQuaternion) {
     eskfSummary.textContent += ' · head-motion correction skipped: ESKF heading is not device-seeded'
     return

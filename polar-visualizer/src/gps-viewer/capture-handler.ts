@@ -174,6 +174,10 @@ export class CaptureHandler {
     base.searchParams.set('headingLockReverse', session.headingLockReverse ? '1' : '0')
     if (session.deployLsOffset) base.searchParams.set('lsOffset', String(session.deployLsOffset))
     if (session.deployPcLead) base.searchParams.set('pcLead', String(session.deployPcLead))
+    if (session.windSource) base.searchParams.set('windSource', session.windSource)
+    if (session.windParam) base.searchParams.set('wind', session.windParam)
+    if (session.cbTrackId) base.searchParams.set('cbTrack', session.cbTrackId)
+    if (new URLSearchParams(window.location.search).get('headMotion') === '1') base.searchParams.set('headMotion', '1')
     base.searchParams.set('kf', session.keyframeEnabled ? '1' : '0')
 
     // Keyframes as base64 JSON (includes captureStart/captureEnd)

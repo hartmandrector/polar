@@ -15,6 +15,7 @@ You can preload almost any scenario via the URL — far easier than driving the 
 | `kf` | `0` / `1` | Enable keyframe overrides |
 | `sensor` | path to fused sensor CSV | Load this fused CSV (otherwise a fused CSV beside the track is auto-detected only when no ESKF head is available) |
 | `eskfSensor` | path to raw SENSOR.CSV | Run the in-app ESKF from this file (default: `SENSOR.CSV` beside the track, auto-run only if it has device quaternions) |
+| `headMotion` | `1` | Opt in to the head-motion (lever-arm) GNSS velocity correction after the ESKF runs. Off by default. |
 | `gpsShift` | seconds (±5) | Manual ESKF GPS shift on top of the automatic `$TIME` sync (overrides the per-track saved value) |
 | `wind` | `N,E,D` or `t@N,E,D;t@N,E,D` (m/s, "from" convention, `D` optional, `t` in pipeline seconds) | Constant or keyframed wind for the pipeline (default zero). Rising air is positive `D` (wind from below). Selects the `url` wind source; saved in capture sessions |
 | `windSource` | `none` \| `url` \| `cloudbase` \| `filter` \| `polarfit` | Wind source dropdown (served tracks only). `cloudbase` pulls the saved wind live from CloudBASE through the dev server (needs a CloudBASE sign-in in the same browser; falls back to the cached `cloudbase-wind.json`). `filter` / `polarfit` use `kf-wind.csv` / `polarfit-wind.json` beside the track, estimating them on the dev server (~10 s) when missing; ↻ re-pulls / re-estimates. Default: `url` if `wind` is given, else `none` |
