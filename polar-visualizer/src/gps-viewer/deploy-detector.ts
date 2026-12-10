@@ -7,7 +7,7 @@
  * Strategy:
  *   1. Find the deployment region (flight mode transitions to DEPLOY or CANOPY),
  *      starting at the pre-deployment float so a hard flare is excluded
- *   2. Scan deceleration magnitude for opening shock spike
+ *   2. Scan drag deceleration (along the air velocity) for the opening shock
  *   3. Walk backward from peak to find onset (line stretch moment)
  *   4. Walk forward to find full inflation (airspeed stabilization)
  *
@@ -78,6 +78,18 @@ function decelMagnitude(p: GPSProcessedPoint): number {
   const ay = p.accelE
   const az = p.accelD - 9.81  // subtract gravity (NED: +D = down)
   return Math.sqrt(ax * ax + ay * ay + az * az)
+}
+
+/**
+ * Drag deceleration [m/s²]: the aero acceleration component opposing the air
+ * velocity. An opening shock is almost pure drag; a flare is mostly lift
+ * (similar |a − g| but turned perpendicular to the velocity), so this keeps a
+ * hard flare from out-pulling a soft opening.
+ */
+function dragDecel(p: GPSProcessedPoint): number {
+  const v = Math.hypot(p.airN, p.airE, p.airD)
+  if (v < 1) return decelMagnitude(p)
+  return -(p.accelN * p.airN + p.accelE * p.airE + (p.accelD - 9.81) * p.airD) / v
 }
 
 /** Rate of airspeed change [m/s²] via finite difference */
@@ -198,11 +210,11 @@ export function detectDeployment(
     searchStart = floatIdx
   }
 
-  // ── Step 2: Find peak deceleration (opening shock) ─────────────────
+  // ── Step 2: Find peak drag deceleration (opening shock) ────────────
   let peakDecel = 0
   let peakIdx = deployTransitionIdx
   for (let i = searchStart; i <= searchEnd; i++) {
-    const d = decelMagnitude(points[i].processed)
+    const d = dragDecel(points[i].processed)
     if (d > peakDecel) {
       peakDecel = d
       peakIdx = i
