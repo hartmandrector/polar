@@ -83,6 +83,8 @@
       <div id="charts-panel">
         <div id="flight-info"></div>
 
+        <!-- Speed polar + wind flag: captured together as one frame (#speed-polar-group) -->
+        <div id="speed-polar-group">
         <div class="chart-row">
           <div class="chart-container" id="speed-polar-chart">
             <div class="chart-header">
@@ -97,6 +99,14 @@
             </div>
             <canvas id="chart1"></canvas>
           </div>
+        </div>
+
+        <div class="chart-row">
+          <div class="chart-container" id="wind-flag-panel">
+            <div class="chart-header"><span id="wind-flag-label">Wind</span></div>
+            <canvas id="wind-flag"></canvas>
+          </div>
+        </div>
         </div>
 
         <div class="chart-row">
@@ -117,6 +127,7 @@
                 <option value="controls">Control Inputs (solved)</option>
                 <option value="eulerrates">Euler Rates (φ̇, θ̇, ψ̇)</option>
                 <option value="mode">Flight Mode</option>
+                <option value="wind">Wind (speed, N/E/D)</option>
               </select>
             </div>
             <canvas id="chart2"></canvas>

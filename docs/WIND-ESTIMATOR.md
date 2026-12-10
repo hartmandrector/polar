@@ -314,6 +314,14 @@ A new `.chart-row` in `gps.html`, wired in `gps-main.ts`.
   - knob sliders (`windSpeedWeight`, smoothness) with their keyframable flag;
   - a view toggle for the continuous trace vs keyframes.
 - **Small chart:** wind speed, direction and inclination over time. Stage-A continuous is faint; keyframes are markers. Click to select a keyframe.
+  - *Interim (built):* the middle time chart's dropdown has **Wind (speed, N/E/D)**. It plots the applied wind for any source, computed as `air* − vel*` per point: horizontal speed, wN, wE and wD (+ = lift), in m/s. Mouse-wheel zoom gets you to the jump.
+  - *Wind flag (built):* the `#wind-flag-panel` row under the speed polar (`src/gps-viewer/wind-flag.ts`) draws the wind at the cursor:
+    - a north-up compass with rings at 5 and 10 m/s;
+    - a cyan flag streaming downwind, length ∝ speed, "+" when over 10 m/s;
+    - a grey needle for the air heading;
+    - a lift/sink bar at ±5 m/s.
+    - The header text reads e.g. "Wind 8.0 m/s (18 mph) from 74° · lift 2.5 m/s".
+    - It updates in `updateReadout`, so scrubbing, playback and frame capture all drive it. It shares the transparent `#speed-polar-group` wrapper with the speed polar, and the frame capture screenshots both as one image.
 - **Keyframe editor:** fields for the selected keyframe's speed, direction and inclination; Add at cursor; Delete; Lock.
 
 ### Timeline
@@ -325,6 +333,7 @@ A new `.chart-row` in `gps.html`, wired in `gps-main.ts`.
 ### Speed polar chart
 
 - Add a dataset for **wind-adjusted sustained speeds**. The current dataset is ground-based or uses manual wind. Show the two side by side, with the polar curve, so the track sits on the polar when the wind is right. This gives a "live polar" through wingsuit, deployment and canopy.
+  - *Built:* the speed-polar trail and red cursor already use air velocity, so they are wind-corrected. An **orange ring** at the cursor shows the uncorrected sustained speed: the same `calculateWingsuitParameters` on ground velocity, with no wind. The gap from the red point to the ring is the wind's effect at that instant.
 - Optionally add a wind-cursor preview: when editing a keyframe, show where the nearby samples would move.
 
 ### Persistence

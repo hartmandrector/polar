@@ -17,6 +17,7 @@ import {
   Legend,
 } from 'chart.js'
 import type { GPSPipelinePoint } from '../gps/types'
+import { calculateWingsuitParameters, calculateSustainedSpeeds } from '../gps/wse'
 import type { ContinuousPolar, AeroSegment, SegmentControls } from '../polar/continuous-polar'
 import { defaultControls } from '../polar/aero-segment'
 import { sweepSegments, aoaToColor, type PolarPoint, type SweepConfig } from '../ui/chart-data'
@@ -28,7 +29,7 @@ const R2D = 180 / Math.PI
 // ─── Chart View Types ───────────────────────────────────────────────────────
 
 type Chart1View = 'polar' | 'speed' | 'ld'
-type Chart2View = 'altitude' | 'airspeed' | 'aoa' | 'gamma' | 'theta' | 'psi' | 'klkd' | 'clcd' | 'roll' | 'mode' | 'bodyrates' | 'eulerrates' | 'angaccel' | 'controls'
+type Chart2View = 'altitude' | 'airspeed' | 'aoa' | 'gamma' | 'theta' | 'psi' | 'klkd' | 'clcd' | 'roll' | 'mode' | 'bodyrates' | 'eulerrates' | 'angaccel' | 'controls' | 'wind'
 type Chart3View = 'position' | 'profile'
 
 // ─── Color Constants ────────────────────────────────────────────────────────
@@ -39,6 +40,7 @@ const COL_TRACE3 = 'rgba(120, 220, 120, 0.6)'
 const COL_CURSOR = 'rgba(233, 69, 96, 1.0)'
 const COL_DYNAMIC = 'rgba(80, 255, 180, 0.9)'   // dynamic speed point (green)
 const COL_POLAR_CURSOR = 'rgba(255, 255, 100, 0.9)' // solved polar cursor (yellow)
+const COL_GROUND_SS = 'rgba(255, 160, 40, 0.95)'   // sustained speeds without wind (orange ring)
 const COL_GRID   = 'rgba(60, 60, 100, 0.3)'
 const COL_TICK   = 'rgba(140, 140, 180, 0.6)'
 
@@ -353,6 +355,23 @@ export class GPSCharts {
 
     // ── Raw sustained cursor (red dot) ──
     const cursorPt = this.buildCursorPoint(view)
+
+    // ── Uncorrected (ground-referenced, no wind) sustained speeds — orange ring ──
+    if (view === 'speed') {
+      const g = this.groundSustainedPoint()
+      if (g) {
+        datasets.push({
+          data: [g],
+          borderColor: COL_GROUND_SS,
+          backgroundColor: 'transparent',
+          pointRadius: 6,
+          borderWidth: 2,
+          showLine: false,
+          order: -2,
+        })
+      }
+    }
+
     datasets.push({
       data: [cursorPt],
       borderColor: COL_CURSOR,
@@ -421,6 +440,17 @@ export class GPSCharts {
       result.push({ x: p.processed.groundSpeed * spd, y: p.processed.velD * spd })
     }
     return result
+  }
+
+  /** Sustained speeds from ground velocity (as if no wind), for comparison with the wind-corrected red dot */
+  private groundSustainedPoint(): { x: number; y: number } | null {
+    const p = this.data[this.cursorIdx]
+    if (!p) return null
+    const q = p.processed
+    const [kl, kd] = calculateWingsuitParameters(q.velN, q.velE, q.velD, q.accelN, q.accelE, q.accelD, p.aero.kl, p.aero.kd, p.aero.roll)
+    const ss = calculateSustainedSpeeds(kl, kd)
+    const spd = this.speedMph ? 2.237 : 1
+    return { x: ss.vxs * spd, y: ss.vys * spd }
   }
 
   /** Build cursor point for current view */
@@ -585,6 +615,17 @@ export class GPSCharts {
         y2Data = pts.map(p => p.bodyRates?.thetaDot ?? 0)
         y3Data = pts.map(p => p.bodyRates?.psiDot ?? 0)
         yLabel = 'Euler Rates (°/s)  φ̇=blue θ̇=orange ψ̇=green'
+        break
+      }
+      case 'wind': {
+        // The wind the pipeline applied (air = ground + wind), whatever the source
+        const wN = pts.map(p => p.processed.airN - p.processed.velN)
+        const wE = pts.map(p => p.processed.airE - p.processed.velE)
+        yData = wN.map((n, i) => Math.hypot(n, wE[i]))
+        y2Data = wN
+        y3Data = wE
+        y4Data = pts.map(p => p.processed.airD - p.processed.velD)
+        yLabel = 'Wind (m/s, from)  speed=blue N=orange E=green D(+lift)=purple'
         break
       }
       default:

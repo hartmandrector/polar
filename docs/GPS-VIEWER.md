@@ -233,7 +233,15 @@ The viewer handles the wingsuit → canopy transition with phase-aware rendering
 
 [wind-model.ts](../polar-visualizer/src/gps/wind-model.ts) defines `WindField`: a constant vector, keyframes (`interp` `ned` or `polar`, `outside` `hold` or `zero`, optional `epochMs` UTC anchor) or a continuous per-sample series. "From" convention: air = ground + wind, NED, positive `wD` = rising air (same as CloudBASE). Converters cover CloudBASE WindPoints (speed / direction / inclination), `kf-wind.csv` series and serialised fields (`parseWindFieldJSON`).
 
-The **Wind source** dropdown (sidebar, under Roll Method) fetches or computes the wind when selected:
+The **Wind source** dropdown (sidebar, under Roll Method) fetches or computes the wind when selected. To inspect the result, pick **Wind (speed, N/E/D)** on the middle time chart. It plots the applied wind (`air* − vel*`) for any source.
+
+The sidebar **wind flag** panel (under the speed polar) shows the wind at the cursor:
+- a north-up compass with a cyan downwind flag and a grey air-heading needle;
+- a lift/sink bar.
+
+It is updated by `updateReadout`. The speed polar and wind flag share a `#speed-polar-group` wrapper, so the playwright-capture repo screenshots both together into `polar-speed-chart_<date>`. It falls back to `#speed-polar-chart` alone on older builds.
+
+On the speed polar, the red cursor uses air velocity (wind-corrected). The **orange ring** is the same point computed from ground velocity, with no wind.
 
 | Option | Behaviour |
 |---|---|

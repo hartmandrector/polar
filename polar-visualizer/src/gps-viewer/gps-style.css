@@ -361,6 +361,14 @@ html, body {
   gap: 8px;
 }
 
+#speed-polar-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 auto;
+  background: transparent;
+}
+
 #flight-info {
   padding: 8px 12px;
   background: #0f3460;
@@ -419,16 +427,29 @@ html, body {
 /* ─── Transparent capture panels ─────────────────────────────── */
 #speed-polar-chart,
 #moment-panel,
-#readout-panel {
+#readout-panel,
+#wind-flag-panel {
   background: transparent !important;
   border-color: transparent !important;
 }
 
 #speed-polar-chart .chart-header,
 #moment-panel .chart-header,
-#readout-panel .chart-header {
+#readout-panel .chart-header,
+#wind-flag-panel .chart-header {
   background: transparent !important;
   border-bottom-color: transparent !important;
+}
+
+#wind-flag-panel {
+  height: 230px;
+  max-height: 230px;
+}
+
+#wind-flag {
+  left: 0;
+  width: 100%;
+  height: calc(100% - 28px);
 }
 
 #speed-polar-chart canvas,
