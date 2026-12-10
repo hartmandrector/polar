@@ -28,6 +28,7 @@ The source of the problem is airspeed. Removing the wind should re-centre the tu
 2. **Two-stage estimate.** Stage A gives a continuous wind from the gradient-descent estimator in `wingsuit-kalman-filter`. Stage B fits a sparse set of keyframes to it with a genetic/subdivision fitter. This matches real wind: segments of steady direction, lift near the mountain, more horizontal wind away from it.
 3. **Mode-aware.** Each sample is judged against the polar for its flight mode: exit, wingsuit, deployment, canopy or ground.
 4. **Wind first, then the control solver.** Remove the wind, then run the control fitting on wind-corrected data. Don't let the two fight.
+   - **Wind before dirty (2026-12-09).** The estimator fits wind against the clean polar. It does not fit a dirty coefficient. Any dirty flying is absorbed as a little extra wind, usually a couple of mph. The user accepts that. The dirty fit runs afterwards, on the wind-corrected data.
 5. **Keyframes are edited as speed, direction and inclination,** and interpolation must never swing the long way round through 180°/360°.
 6. **UI goes in a new sidebar section,** not a popup.
 7. **The timeline toggles between camera and wind keyframes,** and gets zoom. Wind keyframes can be added, selected, edited and erased.
@@ -158,11 +159,14 @@ GNSS (+ step-4 head correction) → smoothing → flight modes / events
 
 The estimator **only uses translational data**: acceleration, velocity and the polar. The control solvers fit **moments**. That keeps the two mostly separate.
 
-The remaining coupling is dirty flying. Lost efficiency (higher CD) can be read as sink or headwind. Mitigations:
+The remaining coupling is dirty flying. Lost efficiency (higher CD) can be read as sink or headwind.
+
+**Decided (2026-12-09): fit the wind first, against the clean polar, then fit dirty.** The wind is allowed to absorb any dirty flying, typically a couple of mph. That is an acceptable solution. The estimator has no dirty knob. The existing dirty/control fit then runs on the wind-corrected data.
+
+These still limit how far the wind can wander:
 
 - `windSpeedWeight`, the magnitude prior;
 - a smoothness prior in time;
-- a `dirty` coefficient the estimator may also fit inside a bounded range;
 - knobs that can be keyframed (§6.3).
 
 The user notes the effect is usually small, and lifting air keeps the solutions distinct.
@@ -177,7 +181,7 @@ Each sample gets a mode from `FlightComputer`, plus the deployment window from t
 
 | Mode | Model | Notes |
 |---|---|---|
-| Wingsuit | Wingsuit polar: `getAllCoefficients` for α over [α₀, stall], dirty within a range | The main source of horizontal-wind observability, from turns. |
+| Wingsuit | Wingsuit polar: `getAllCoefficients` for α over [α₀, stall], clean (dirty = 0) | The main source of horizontal-wind observability, from turns. |
 | Canopy | Canopy polar with brakes and risers swept | The best source of steady horizontal wind (long turns, low speed). |
 | Freefall / exit | Wingsuit or slick polar, low weight | Short; mostly a vertical-wind constraint. |
 | Deployment (PC → LS + settle) | **Excluded** (weight 0) | Chain dynamics aren't a polar. Bridge with the prior. |
@@ -193,7 +197,22 @@ Residual for a candidate wind **w**:
 
 Using CL/CD distance, the "sustained speed" form, instead of a full 3-D acceleration residual keeps roll out of the residual. Roll is not trustworthy in wind, which is the problem being fixed. The kalman.ts 3-D form, which uses roll, stays available as an option.
 
-Lookup: precompute each mode's polar as a dense (CL, CD) table, about 200 points, with brake/riser/dirty variants. The nearest-point distance is then cheap.
+Lookup: precompute each mode's polar as a dense (CL, CD) table, about 200 points, with brake/riser variants (clean, no dirty variants). The nearest-point distance is then cheap.
+
+**As built (W2, `src/gps/wind-residual.ts`):**
+
+- `windPolarTables()` builds and caches the clean distance tables in sustained-speed space at ρ_ref = 1.0 (about 1.4 s):
+  - wingsuit: `a5segments`, pitch throttle −1…+1, α 1–40°, 0.2 m/s cells;
+  - canopy: `ibexul`, symmetric brakes 0–1 and front risers 0.5/1, α 0–25°, 0.05 m/s cells.
+- `windSamples(points, { lineStretchTime })` tags samples by mode, using ground velocity (`vel*`), never `air*`:
+  - wingsuit: weight 1, more than 3 s before line stretch, ground speed above 20 m/s;
+  - freefall/exit: weight 0.2, scored on the wingsuit table, ground speed above 10 m/s;
+  - canopy: weight 1, more than 6 s after line stretch;
+  - ground, plane, landing and the deployment window are dropped.
+- `sampleResidual` and `windCost` give the capped (6 m/s) weighted mean of squared distances. The wind is either constant or a per-sample function, ready for stage A.
+- `fitConstantWind(tables, samples, { wD? })` searches a 1 m/s grid, then refines at 0.25 m/s. Setting `wD` pins the vertical wind, so `{ wD: 0 }` gives a horizontal-only solution.
+- `scripts/wind-diag.ts` now uses this module. Its output is unchanged.
+- `src/tests/wind-residual.test.ts` checks recovery to within 0.5 m/s, using synthetic canopy and wingsuit samples flown exactly on the polar with random bank and flight path. It also tests the horizontal-only pin and the sample tagging.
 
 ### 6.2 Stage A — continuous
 
@@ -209,9 +228,10 @@ Lookup: precompute each mode's polar as a dense (CL, CD) table, about 200 points
 
 ### 6.3 Keyframable knobs
 
-`residualWeight`, `windSpeedWeight`, smoothness and the dirty range can be overridden at manual "bias keyframes". Examples:
+`residualWeight`, `windSpeedWeight` and smoothness can be overridden at manual "bias keyframes". Examples:
 
 - force the vertical wind toward 0 here;
+- bias this section toward a given horizontal wind (speed and direction from knowledge of the site), because the lowest-wind solution isn't always right;
 - trust the polar less during this dirty segment.
 
 These ride on the same wind timeline.
@@ -251,7 +271,7 @@ A new `.chart-row` in `gps.html`, wired in `gps-main.ts`.
 - **Controls:**
   - Auto ON/OFF, and Re-estimate;
   - Clear manual;
-  - knob sliders (`windSpeedWeight`, smoothness, dirty range) with their keyframable flag;
+  - knob sliders (`windSpeedWeight`, smoothness) with their keyframable flag;
   - a view toggle for the continuous trace vs keyframes.
 - **Small chart:** wind speed, direction and inclination over time. Stage-A continuous is faint; keyframes are markers. Click to select a keyframe.
 - **Keyframe editor:** fields for the selected keyframe's speed, direction and inclination; Add at cursor; Delete; Lock.
@@ -279,7 +299,7 @@ A new `.chart-row` in `gps.html`, wired in `gps-main.ts`.
 |---|---|---|
 | W0 ✅ | Diagnostics script `scripts/wind-diag.ts`: the residual landscape against a constant wind grid per mode, on fixtures | See §9.1 |
 | W1 ✅ | Data model (§4), polar ↔ NED conversion, `kind` on `WindField`, session persistence, wind-source dropdown (none / URL / CloudBASE live pull / filter and polar-fit estimates run on demand by the dev server) | tsc; existing `?wind=` behaviour unchanged; pull, estimate, ↻ and fallback checked in the browser on 2026-11-23 |
-| W2 | Mode-aware residual and polar tables (§6.1) | Unit test: synthetic track with a known wind is recovered to within 0.5 m/s |
+| W2 ✅ | Mode-aware residual and polar tables (§6.1) | Unit test: synthetic track with a known wind is recovered to within 0.5 m/s |
 | W3 | Stage A continuous estimator in a worker, with confidence (§6.2) | Dome 2026-11-22 and 2026-11-23 turns re-centre. Calm jumps stay close to 0. |
 | W4 | Sidebar Wind section, readout and chart; wind-adjusted dataset on the speed polar | Visual check in the browser |
 | W5 | Stage B keyframe fitter and fallback rule (§6.4) | Keyframes reproduce stage A within tolerance, with ≤ about 1 keyframe per 5 s on average |
@@ -370,7 +390,11 @@ Findings:
 ## 10. Open questions
 
 1. Two tracks now have CloudBASE ground truth: the Dome (wingsuit and canopy, a windy day) and Super G (a calm day). See §9.1 findings 6–7. Are there other tracks with saved CloudBASE winds?
-2. Is a dirty-coefficient fit acceptable inside the estimator (§5), or should dirty be fixed per mode?
-3. Vertical wind: W0 finds lift (+wD) on every wingsuit segment, and CloudBASE agrees on the Dome. Should it be fitted with a prior that decays away from terrain, or as a free per-segment parameter?
+2. ~~Is a dirty-coefficient fit acceptable inside the estimator (§5), or should dirty be fixed per mode?~~ **Answered 2026-12-09:** wind first against the clean polar, then dirty. The wind may absorb a couple of mph of dirty flying; that is acceptable.
+3. ~~Vertical wind: W0 finds lift (+wD) on every wingsuit segment, and CloudBASE agrees on the Dome. Should it be fitted with a prior that decays away from terrain, or as a free per-segment parameter?~~ **Answered 2026-12-09:** keep vertical wind free for now. Two things are needed as well:
+   - a way to pin a horizontal-only solution (`wD` option, done in W2);
+   - from W3 on, a way to bias a section toward a user-supplied horizontal estimate.
+
+   Reason: the lowest-wind solution isn't always the right one. Coefficients can sit on the polar with no correction even when there is wind. Knowledge of the jump and the terrain should be able to steer the aerodynamic solution, so the estimator's output must be easy to inspect.
 4. Is the speed-vs-direction dip from N/E/D interpolation acceptable (§4)?
 5. Default roll method: decide after W7 data, or switch to `aero` now?

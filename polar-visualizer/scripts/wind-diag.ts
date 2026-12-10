@@ -26,14 +26,13 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { processGPSFile } from '../src/gps/gps-pipeline.ts'
-import { calculateWingsuitParameters, calculateSustainedSpeeds } from '../src/gps/wse.ts'
 import { FlightMode } from '../src/gps/flight-computer.ts'
 import type { GPSPipelinePoint } from '../src/gps/types.ts'
 import { detectDeployment } from '../src/gps-viewer/deploy-detector.ts'
-import { a5segmentsContinuous, ibexulContinuous } from '../src/polar/polar-data.ts'
-import { defaultControls } from '../src/polar/aero-segment.ts'
-import type { ContinuousPolar, SegmentControls } from '../src/polar/continuous-polar.ts'
-import { sweepSegments } from '../src/ui/chart-data.ts'
+import {
+  RHO_REF, RESIDUAL_CAP as CAP, windPolarTables, sampleSustained, windCost,
+  type PolarTable as DistField, type WindSample as Sample, type WindMode,
+} from '../src/gps/wind-residual.ts'
 
 const PUBLIC = path.resolve(import.meta.dirname, '../public')
 const OUT = path.resolve(import.meta.dirname, 'results/wind-diag.html')
@@ -49,8 +48,6 @@ const JUMPS: Jump[] = [
   { id: '05-04-2025-1', dir: '05-04-2025-1' },
 ]
 
-const RHO_REF = 1.0
-const CAP = 6            // m/s residual cap
 const GRID = 15, GSTEP = 1          // coarse horizontal grid ±15 m/s
 const FINE = 2, FSTEP = 0.25        // refine ±2 m/s around coarse best
 const VMIN = -4, VMAX = 8, VSTEP = 0.25   // vertical (+ = rising air)
@@ -65,84 +62,18 @@ function quiet<T>(fn: () => T): T {
   try { return fn() } finally { console.log = l; console.warn = w }
 }
 
-// ─── Polar distance field ───────────────────────────────────────────────────
+// ─── Samples & cost (src/gps/wind-residual.ts) ──────────────────────────────
 
-interface DistField {
-  name: string
-  x0: number; y0: number; res: number; nx: number; ny: number
-  d: Float32Array
-  curves: { x: number; y: number }[][]
-}
-
-function polarFamily(polar: ContinuousPolar, variants: Partial<SegmentControls>[], aMin: number, aMax: number) {
-  const segs = polar.aeroSegments ?? []
-  const mRef = polar.referenceLength ?? 1.875
-  return variants.map(v => sweepSegments(segs, polar, mRef, { ...defaultControls(), ...v }, {
-    minAlpha: aMin, maxAlpha: aMax, step: 0.5, rho: RHO_REF, airspeed: 40,
-  }).map(p => ({ x: p.vxs, y: p.vys })))
-}
-
-function segDist(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
-  const dx = bx - ax, dy = by - ay
-  const l2 = dx * dx + dy * dy
-  let t = l2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / l2 : 0
-  t = Math.max(0, Math.min(1, t))
-  const qx = ax + t * dx - px, qy = ay + t * dy - py
-  return Math.sqrt(qx * qx + qy * qy)
-}
-
-function buildField(name: string, curves: { x: number; y: number }[][], x0: number, x1: number, y0: number, y1: number, res: number): DistField {
-  const nx = Math.round((x1 - x0) / res) + 1, ny = Math.round((y1 - y0) / res) + 1
-  const d = new Float32Array(nx * ny)
-  for (let j = 0; j < ny; j++) {
-    const py = y0 + j * res
-    for (let i = 0; i < nx; i++) {
-      const px = x0 + i * res
-      let best = Infinity
-      for (const c of curves) for (let k = 0; k + 1 < c.length; k++) {
-        const s = segDist(px, py, c[k].x, c[k].y, c[k + 1].x, c[k + 1].y)
-        if (s < best) best = s
-      }
-      d[j * nx + i] = best
-    }
-  }
-  return { name, x0, y0, res, nx, ny, d, curves }
-}
-
-function lookup(f: DistField, x: number, y: number): number {
-  const fx = (x - f.x0) / f.res, fy = (y - f.y0) / f.res
-  const cx = Math.max(0, Math.min(f.nx - 1.001, fx)), cy = Math.max(0, Math.min(f.ny - 1.001, fy))
-  const i = Math.floor(cx), j = Math.floor(cy), u = cx - i, v = cy - j
-  const k = j * f.nx + i
-  const d = (1 - u) * (1 - v) * f.d[k] + u * (1 - v) * f.d[k + 1] + (1 - u) * v * f.d[k + f.nx] + u * v * f.d[k + f.nx + 1]
-  // outside the table: add the distance to the table edge
-  const ex = (fx - cx) * f.res, ey = (fy - cy) * f.res
-  return d + Math.sqrt(ex * ex + ey * ey)
-}
-
-// ─── Samples & cost ─────────────────────────────────────────────────────────
-
-interface Sample { t: number; vN: number; vE: number; vD: number; aN: number; aE: number; aD: number; rhoScale: number }
-
-function toSample(p: GPSPipelinePoint): Sample {
+function toSample(p: GPSPipelinePoint, mode: WindMode): Sample {
   const q = p.processed
-  return { t: q.t, vN: q.velN, vE: q.velE, vD: q.velD, aN: q.accelN, aE: q.accelE, aD: q.accelD, rhoScale: Math.sqrt(q.rho / RHO_REF) }
+  return { t: q.t, vN: q.velN, vE: q.velE, vD: q.velD, aN: q.accelN, aE: q.accelE, aD: q.accelD, rhoScale: Math.sqrt(q.rho / RHO_REF), mode, weight: 1 }
 }
 
-function sampleSS(s: Sample, wN: number, wE: number, wD: number): { x: number; y: number } {
-  const [kl, kd] = calculateWingsuitParameters(s.vN + wN, s.vE + wE, s.vD + wD, s.aN, s.aE, s.aD, 0, 0, 0)
-  const ss = calculateSustainedSpeeds(kl, kd)
-  return { x: ss.vxs * s.rhoScale, y: ss.vys * s.rhoScale }
-}
+const sampleSS = sampleSustained
 
-function cost(f: DistField, samples: Sample[], wN: number, wE: number, wD: number): number {
-  let sum = 0
-  for (const s of samples) {
-    const p = sampleSS(s, wN, wE, wD)
-    const d = lookup(f, p.x, p.y)
-    sum += Math.min(d * d, CAP * CAP)
-  }
-  return samples.length ? sum / samples.length : NaN
+/** Mean capped squared residual; samples carry their mode, so the table is implied (`f` kept for call-site clarity) */
+function cost(_f: DistField, samples: Sample[], wN: number, wE: number, wD: number): number {
+  return windCost(TABLES, samples, [wN, wE, wD])
 }
 
 interface Fit {
@@ -257,14 +188,8 @@ function kfWindFn(csv: string): WindFn {
   }
 }
 
-function costPerSample(f: DistField, samples: Sample[], winds: [number, number, number][]): number {
-  let sum = 0
-  samples.forEach((s, i) => {
-    const p = sampleSS(s, ...winds[i])
-    const d = lookup(f, p.x, p.y)
-    sum += Math.min(d * d, CAP * CAP)
-  })
-  return samples.length ? sum / samples.length : NaN
+function costPerSample(_f: DistField, samples: Sample[], winds: [number, number, number][]): number {
+  return windCost(TABLES, samples, (_s, i) => winds[i])
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
@@ -281,13 +206,9 @@ interface JumpResult {
 
 console.log('Building polar distance fields…')
 const t0 = Date.now()
-const wsCurves = polarFamily(a5segmentsContinuous, [-1, -0.5, 0, 0.5, 1].map(p => ({ pitchThrottle: p })), 1, 40)
-const cpVariants: Partial<SegmentControls>[] = []
-for (const b of [0, 0.25, 0.5, 0.75, 1]) cpVariants.push({ brakeLeft: b, brakeRight: b })
-for (const r of [0.5, 1]) cpVariants.push({ frontRiserLeft: r, frontRiserRight: r })
-const cpCurves = polarFamily(ibexulContinuous, cpVariants, 0, 25)
-const WS_FIELD = buildField('wingsuit', wsCurves, 0, 80, -20, 60, 0.2)
-const CP_FIELD = buildField('canopy', cpCurves, 0, 30, -10, 30, 0.05)
+const TABLES = windPolarTables()
+const WS_FIELD = TABLES.wingsuit
+const CP_FIELD = TABLES.canopy
 console.log(`  fields built in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
 
 function analyse(j: Jump): JumpResult | null {
@@ -297,8 +218,8 @@ function analyse(j: Jump): JumpResult | null {
   const pts = pipe.points
   const dep = quiet(() => detectDeployment(pts))
   const ls = dep?.lineStretchTime ?? Infinity
-  const ws = pts.filter(p => p.flightMode?.mode === FlightMode.WINGSUIT && p.processed.t < ls - 3 && p.processed.airspeed > 20).map(toSample)
-  const cp = pts.filter(p => p.flightMode?.mode === FlightMode.CANOPY && p.processed.t > ls + CANOPY_SETTLE).map(toSample)
+  const ws = pts.filter(p => p.flightMode?.mode === FlightMode.WINGSUIT && p.processed.t < ls - 3 && p.processed.airspeed > 20).map(p => toSample(p, 'wingsuit'))
+  const cp = pts.filter(p => p.flightMode?.mode === FlightMode.CANOPY && p.processed.t > ls + CANOPY_SETTLE).map(p => toSample(p, 'canopy'))
 
   const cbPath = path.join(PUBLIC, j.dir, 'cloudbase-wind.json')
   const cbPoints: CbPoint[] | null = fs.existsSync(cbPath) ? JSON.parse(fs.readFileSync(cbPath, 'utf8')).winddata : null
