@@ -139,6 +139,7 @@ The **continuous stage-A estimate** is stored as a per-sample `Float64Array ×3`
 | `CloudBASE (pull)` | Pulls `/trackwind/<id>` live from CloudBASE via the dev server (`GET /api/cloudbase-wind`, forwarding the browser's cookies, so being signed in to CloudBASE in the same browser is enough; `CLOUDBASE_URL` overrides `http://localhost:9000`). Writes `cloudbase-wind.json` beside the track and falls back to it when the pull fails. The track id comes from the input under the dropdown, the `cbTrack=` param, or the cached file's `trackwind_id`. Every selection re-pulls (the wind may have been edited in CloudBASE) |
 | `Kalman filter (estimate)` | `kf-wind.csv` beside the track; if missing, `POST /api/estimate-wind` runs `scripts/kf-wind-export.ts` (wingsuit-kalman-filter at `KF_SRC`) |
 | `Polar fit, constant per phase (estimate)` | `polarfit-wind.json`; if missing, runs `scripts/wind-diag.ts --export` (the W0 constant-per-phase fit as keyframes) |
+| `Polar estimator, continuous (auto)` | Stage A (§6.2) in a browser worker; no files and no dev-server API, so it also works for drag-and-drop tracks |
 
 ↻ re-pulls / re-estimates, ignoring the caches. The estimates take ~10 s alone, longer while the browser runs the ESKF. Results are memoised per source and track for the session. A failed source falls back to zero wind and the status line says why; the status line otherwise shows the source and the mean wind over the span it covers.
 
@@ -203,7 +204,7 @@ Lookup: precompute each mode's polar as a dense (CL, CD) table, about 200 points
 
 - `windPolarTables()` builds and caches the clean distance tables in sustained-speed space at ρ_ref = 1.0 (about 1.4 s):
   - wingsuit: `a5segments`, pitch throttle −1…+1, α 1–40°, 0.2 m/s cells;
-  - canopy: `ibexul`, symmetric brakes 0–1 and front risers 0.5/1, α 0–25°, 0.05 m/s cells.
+  - canopy: `ibexul`, symmetric brakes 0–1 and front risers 0.5/1 (W3 added one-sided brakes and risers), α 0–25°, 0.05 m/s cells.
 - `windSamples(points, { lineStretchTime })` tags samples by mode, using ground velocity (`vel*`), never `air*`:
   - wingsuit: weight 1, more than 3 s before line stretch, ground speed above 20 m/s;
   - freefall/exit: weight 0.2, scored on the wingsuit table, ground speed above 10 m/s;
@@ -225,6 +226,45 @@ Lookup: precompute each mode's polar as a dense (CL, CD) table, about 200 points
 - Smooth with the small wind Kalman filter (as in kalman.ts) or a forward-backward RTS pass. Offline, so it can smooth both ways.
 - Output: wind(t) and confidence(t). Confidence is low in straight flight, high in turns and spirals.
 - Budget: < 1 s for a 5-minute track at 5–10 Hz GNSS, in a Web Worker like the ESKF.
+
+**As built (W3, `src/gps/wind-estimator.ts`, wind source `Polar estimator, continuous (auto)`):**
+
+- Windowed, no per-sample variant:
+  - Samples are split into sections: flight (exit + wingsuit) and canopy, also broken at gaps > 2 s.
+  - Each section gets a constant-fit anchor (`fitConstantWind` on ≤ 300 decimated samples).
+  - 4 s windows every 0.5 s are each minimised by Nelder–Mead from the anchor, on `windCost` + `windSpeedWeight`·|w|².
+- Confidence:
+  - A finite-difference Hessian of the window cost gives each window a variance. A straight window is poorly determined across track and gets a large variance.
+  - The effective sample count is capped at 2 Hz × window, because GNSS samples are strongly correlated.
+  - `conf = 1 − σ_h,max / 3 m/s`.
+- Smoothing: a per-axis random-walk Kalman filter + RTS pass (`processNoise` 0.1 (m/s)²/s) merges the windows, so weak windows lean on their neighbours. Output is a `WindContinuous` with `conf` and `epochMs`.
+- Robustness: each fallback adds a warning, shown on the status line.
+  - A section with implausible wind for > 2 s (> 25 m/s horizontal or > 6 m/s vertical) falls back to its constant fit, or to zero.
+  - A section that doesn't beat zero wind by 20% goes to zero.
+  - A section whose constant fit beats the continuous estimate by 10% uses the constant fit.
+- The canopy table now also has one-sided brake and front-riser inputs (turning). This brought the Dome canopy rms from 0.30 to 0.18 m/s and its direction toward CloudBASE.
+- Runs in `src/gps-viewer/wind-estimator-worker.ts`:
+  - the zero-wind pipeline → `detectDeployment` → `windSamples` → `estimateWind`;
+  - about 3 s per track including the polar tables;
+  - memoised per track text;
+  - works for drag-and-drop tracks too.
+- Unit tests in `wind-residual.test.ts`: a ramping canopy wind is followed within 1.2 m/s; calm air stays < 0.7 m/s; horizontal-only pins wD.
+
+First results (rms residual in m/s: estimate / constant per section / zero / CloudBASE):
+
+| Jump | Flight | Canopy | Notes |
+|---|---|---|---|
+| Dome 2026-11-22 | 0.48 / 1.34 / 3.49 / 0.94 | 0.18 / 0.24 / 3.53 / 2.49 | Canopy mean 5.0 m/s from 181°, wD +1.9 (CloudBASE ~6.3 from 221–240°). In flight, the estimator puts the exit lift partly into horizontal wind |
+| 2026-11-23 | 0.26 / 0.61 / 1.16 / 1.01 | 0.25 / 1.82 / 2.15 / 1.93 | Canopy 2–5 m/s, but the direction rotates 25°→127° through the 22:19.5 turn and wD swings ±3 |
+| Others (11-03, molaire, pormenaz, 04-28-25) | mean 0.5–1.2 m/s | mean 1.6–2.6 m/s | Calm, as expected |
+| 05-04-2025-1 | implausible for 3 s → constant 4.4 m/s | 1.8 m/s | — |
+
+Known limits:
+
+- In steep canopy turns, part of the polar misfit is still absorbed as a rotating wind. A slower vertical random walk only moved it around.
+- The exit trades lift against horizontal wind.
+
+Both are candidates for the §6.3 bias keyframes and for stage B.
 
 ### 6.3 Keyframable knobs
 
@@ -300,7 +340,7 @@ A new `.chart-row` in `gps.html`, wired in `gps-main.ts`.
 | W0 ✅ | Diagnostics script `scripts/wind-diag.ts`: the residual landscape against a constant wind grid per mode, on fixtures | See §9.1 |
 | W1 ✅ | Data model (§4), polar ↔ NED conversion, `kind` on `WindField`, session persistence, wind-source dropdown (none / URL / CloudBASE live pull / filter and polar-fit estimates run on demand by the dev server) | tsc; existing `?wind=` behaviour unchanged; pull, estimate, ↻ and fallback checked in the browser on 2026-11-23 |
 | W2 ✅ | Mode-aware residual and polar tables (§6.1) | Unit test: synthetic track with a known wind is recovered to within 0.5 m/s |
-| W3 | Stage A continuous estimator in a worker, with confidence (§6.2) | Dome 2026-11-22 and 2026-11-23 turns re-centre. Calm jumps stay close to 0. |
+| W3 🔄 | Stage A continuous estimator in a worker, with confidence (§6.2) — built, tuning | Dome 2026-11-22 and 2026-11-23 turns re-centre. Calm jumps stay close to 0. Calm ✅; steep canopy turns still rotate the wind |
 | W4 | Sidebar Wind section, readout and chart; wind-adjusted dataset on the speed polar | Visual check in the browser |
 | W5 | Stage B keyframe fitter and fallback rule (§6.4) | Keyframes reproduce stage A within tolerance, with ≤ about 1 keyframe per 5 s on average |
 | W6 | Timeline Camera/Wind toggle, zoom, keyframe editing; knob keyframes | Manual edit → re-run → view updates |

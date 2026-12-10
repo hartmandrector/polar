@@ -170,7 +170,7 @@
                   <option value="blended" selected>Blended</option>
                 </select>
               </div>
-              <div style="margin-bottom:8px;" title="Wind used for airspeed (air = ground + wind). CloudBASE pulls the saved wind for the track ID live from CloudBASE (sign in there in this browser; cached as cloudbase-wind.json). Kalman filter and Polar fit are estimated on demand by the dev server (cached as kf-wind.csv / polarfit-wind.json beside the track). ↻ re-pulls / re-estimates. Changing it re-runs the pipeline.">
+              <div style="margin-bottom:8px;" title="Wind used for airspeed (air = ground + wind). CloudBASE pulls the saved wind for the track ID live from CloudBASE (sign in there in this browser; cached as cloudbase-wind.json). Kalman filter and Polar fit are estimated on demand by the dev server (cached as kf-wind.csv / polarfit-wind.json beside the track). Polar estimator (auto) fits a time-varying wind to the polars in the browser (works for drag-and-drop too). ↻ re-pulls / re-estimates. Changing it re-runs the pipeline.">
                 <label style="font-size:11px;color:#8090a0;display:block;margin-bottom:3px;">Wind source</label>
                 <div style="display:flex;gap:4px;">
                   <select id="wind-source-select" style="flex:1;min-width:0;padding:4px;background:#1a1e2e;color:#d0d8e0;border:1px solid #2a3040;border-radius:3px;font-size:12px;">
@@ -179,6 +179,7 @@
                     <option value="cloudbase">CloudBASE (pull)</option>
                     <option value="filter">Kalman filter (estimate)</option>
                     <option value="polarfit">Polar fit, constant per phase (estimate)</option>
+                    <option value="auto">Polar estimator, continuous (auto)</option>
                   </select>
                   <button id="wind-source-refresh" title="Re-pull from CloudBASE / re-run the estimate" style="padding:2px 8px;background:#1a1e2e;color:#d0d8e0;border:1px solid #2a3040;border-radius:3px;cursor:pointer;">↻</button>
                 </div>

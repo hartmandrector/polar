@@ -6,6 +6,7 @@ import {
   fitConstantWind, windCost, windPolarTables, windSamples,
   type PolarTable, type WindMode, type WindSample, type WindVec,
 } from '../gps/wind-residual'
+import { estimateWind } from '../gps/wind-estimator'
 
 const tables = windPolarTables()
 
@@ -19,8 +20,9 @@ function rng(seed: number): () => number {
  * Synthetic samples flown exactly on the mode's polar in a constant wind:
  * random polar point, airspeed, heading, flight path and bank, so lift and drag
  * come with real accelerations (turns, pull-outs), not just steady glides.
+ * `wind` may vary with time (samples every 0.2 s).
  */
-function syntheticTrack(table: PolarTable, mode: WindMode, wind: WindVec, n: number, vRange: [number, number], seed: number): WindSample[] {
+function syntheticTrack(table: PolarTable, mode: WindMode, windArg: WindVec | ((t: number) => WindVec), n: number, vRange: [number, number], seed: number): WindSample[] {
   const r = rng(seed)
   const pts = table.curves.flatMap(c => c.slice(Math.floor(c.length * 0.15), Math.ceil(c.length * 0.85)))
   const out: WindSample[] = []
@@ -45,6 +47,7 @@ function syntheticTrack(table: PolarTable, mode: WindMode, wind: WindVec, n: num
     const L = kl * GRAVITY * V * V, D = kd * GRAVITY * V * V
     const f = lift.map((x, k) => L * x - D * v[k])   // specific force
     const air = v.map(x => x * V)
+    const wind = typeof windArg === 'function' ? windArg(i * 0.2) : windArg
     out.push({
       t: i * 0.2,
       vN: air[0] - wind[0], vE: air[1] - wind[1], vD: air[2] - wind[2],
@@ -86,6 +89,32 @@ describe('wind residual', () => {
     const fit = fitConstantWind(tables, syntheticTrack(tables.canopy, 'canopy', w, 120, [9, 16], 4), { wD: 0 })
     expect(fit.wD).toBe(0)
     expectWind(fit, w, 0.5)
+  })
+})
+
+describe('estimateWind (stage A)', () => {
+  it('follows a time-varying canopy wind', () => {
+    // wN ramps −4 → +2 m/s over 40 s, wE and wD steady
+    const wind = (t: number): WindVec => [-4 + 6 * t / 40, 3, 1]
+    const s = syntheticTrack(tables.canopy, 'canopy', wind, 200, [9, 16], 5)
+    const est = estimateWind(s, {}, undefined, tables)
+    const sec = est.sections[0]
+    expect(sec.used).toBe('continuous')
+    expect(sec.rms).toBeLessThan(sec.rmsConstant)
+    const f = est.field
+    for (let i = 0; i < f.t.length; i++) {
+      if (f.t[i] < 4 || f.t[i] > 36) continue   // ends lean on the anchor
+      expectWind({ wN: f.wN[i], wE: f.wE[i], wD: f.wD[i] }, wind(f.t[i]), 1.2)
+    }
+  })
+
+  it('stays near zero in calm air and pins wD when horizontal-only', () => {
+    const s = syntheticTrack(tables.wingsuit, 'wingsuit', [0, 0, 0], 150, [35, 60], 6)
+    const est = estimateWind(s, { horizontalOnly: true }, undefined, tables)
+    for (let i = 0; i < est.field.t.length; i++) {
+      expect(Math.hypot(est.field.wN[i], est.field.wE[i])).toBeLessThan(0.7)
+      expect(est.field.wD[i]).toBe(0)
+    }
   })
 })
 

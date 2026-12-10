@@ -102,6 +102,9 @@ export function windPolarTables(): WindPolarTables {
   const cpVariants: Partial<SegmentControls>[] = []
   for (const b of [0, 0.25, 0.5, 0.75, 1]) cpVariants.push({ brakeLeft: b, brakeRight: b })
   for (const r of [0.5, 1]) cpVariants.push({ frontRiserLeft: r, frontRiserRight: r })
+  // asymmetric (turning) inputs; one side suffices, the sustained speeds are mirror-symmetric
+  for (const b of [0.25, 0.5, 0.75, 1]) cpVariants.push({ brakeLeft: b, brakeRight: 0 })
+  for (const r of [0.5, 1]) cpVariants.push({ frontRiserLeft: r, frontRiserRight: 0 })
   const cp = polarCurves(ibexulContinuous, cpVariants, 0, 25)
   cachedTables = {
     wingsuit: buildPolarTable('wingsuit', ws, 0, 80, -20, 60, 0.2),
