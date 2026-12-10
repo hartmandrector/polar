@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { detectImuLineStretch, refineDeployWithImu, type ImuMagnitudes } from '../gps-viewer/imu-event-detector'
 import { DEFAULT_CONFIG, processGNSSData } from '../gps/gps-pipeline'
-import type { DeployEstimate } from '../gps-viewer/deploy-detector'
-import type { GNSSData } from '../gps/types'
+import { holdModeUntilLineStretch, type DeployEstimate } from '../gps-viewer/deploy-detector'
+import type { GNSSData, GPSPipelinePoint } from '../gps/types'
 
 function deploymentWithFlare(rateHz: number): ImuMagnitudes {
   const t = Float64Array.from({ length: 20 * rateHz }, (_, i) => i / rateHz)
@@ -60,5 +60,30 @@ describe('IMU line stretch', () => {
     // An IMU jolt far from the speed-based estimate is not trusted.
     const far = { ...gps, lineStretchIndex: 200, lineStretchTime: 10 }
     expect(refineDeployWithImu(points, far, deploymentWithFlare(203))).toBe(far)
+  })
+})
+
+describe('mode hold until line stretch', () => {
+  // wingsuit 0–9, flight computer switches to canopy at 10, line stretch at 14
+  const modes = () => Array.from({ length: 20 }, (_, i) => ({
+    flightMode: { mode: i < 10 ? 3 : 6, modeString: i < 10 ? 'Wingsuit' : 'Canopy', deployConfidence: 0, landingConfidence: 0 },
+  })) as unknown as GPSPipelinePoint[]
+  const dep = { transitionIndex: 10, lineStretchIndex: 14 } as DeployEstimate
+
+  it('relabels early canopy points as wingsuit, idempotently', () => {
+    const pts = modes()
+    expect(holdModeUntilLineStretch(pts, dep)).toBe(4)
+    expect(holdModeUntilLineStretch(pts, dep)).toBe(4)
+    expect(pts.map(p => p.flightMode!.mode)).toEqual([...Array(14).fill(3), ...Array(6).fill(6)])
+    expect(pts[12].flightMode!.rawMode).toBe(6)
+    holdModeUntilLineStretch(pts, null)
+    expect(pts[12].flightMode!.mode).toBe(6)
+    expect(pts[12].flightMode!.rawMode).toBeUndefined()
+  })
+
+  it('holds nothing when line stretch precedes the switch', () => {
+    const pts = modes()
+    expect(holdModeUntilLineStretch(pts, { ...dep, lineStretchIndex: 8 })).toBe(0)
+    expect(pts[10].flightMode!.mode).toBe(6)
   })
 })

@@ -194,6 +194,12 @@ The viewer handles the wingsuit → canopy transition with phase-aware rendering
 [deploy-replay.ts](../polar-visualizer/src/gps-viewer/deploy-replay.ts) builds `DeployAnchors`: `pcToss → bridleTaut → bagOut → lineStretch → maxAoa → snivelEnd → fullFlight`, each tagged `detected` / `estimated` / `manual`.
 - **Line stretch** is detected from the opening shock in the GPS speeds (`deploy-detector.ts`; the search starts at the pre-deployment float so a hard flare can't win, and the sample rate comes from the median dt near the transition).
 - **IMU refinement** (`imu-event-detector.ts`, after the ESKF runs): line stretch = first |f| > 1.8 g before the opening-load peak, after the last float; push-off = end of the leg drive. **The speeds decide, the IMU only refines:** the IMU may move the GPS line stretch by at most `MAX_LINE_STRETCH_SHIFT_S` (1.5 s), otherwise the GPS time is kept with a warning. Flares and low-g floats are not required. Anchors from this path are tagged `lineStretchSource` / `pushOffSource = 'imu'`.
+- **Mode hold until line stretch** (`holdModeUntilLineStretch` in `deploy-detector.ts`):
+  - The flight computer works on ground speed, so wind at the opening (or the flare) can switch it to Deploy/Canopy 1.5–5 s early.
+  - After detection, points from that switch up to line stretch are relabelled with the pre-deploy mode (Wingsuit or Freefall). The original label is kept in `flightMode.rawMode`.
+  - It is idempotent: the detector reads `rawMode`, and an ESKF re-detect undoes and re-applies the hold.
+  - It runs right after the pipeline, before the control solver, charts and scenes, and also in the wind-estimator worker.
+  - When line stretch comes *before* the switch, nothing is held. This happens on three older tracks, where the detector picks the pre-deploy flare.
 - **Pre-line-stretch anchors** are back-calculated: `lead = throw + container + chain length / (0.4·airspeed)`, clamped to 0.8–3 s (`PC_LEAD_MODEL`).
 - **Overrides** (Deploy timing inputs, URL `lsOffset` / `pcLead`): shift line stretch, or set the PC-toss lead directly.
 - `deployFraction` eases 0→1 from line stretch to snivel end.

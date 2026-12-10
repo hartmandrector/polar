@@ -30,7 +30,7 @@ import { solveControlInputs, solveCanopyControls, type ControlInversionConfig } 
 import * as THREE from 'three'
 import { runOrientationEKF, type EKFRunnerResult } from '../kalman/index'
 import { estimateCanopyBatch, type RollMethod } from './canopy-estimator'
-import { detectDeployment } from './deploy-detector'
+import { detectDeployment, holdModeUntilLineStretch } from './deploy-detector'
 import { buildDeployReplayTimeline, type DeployReplayTimeline, type DeployTimelineOptions } from './deploy-replay'
 import { detectExit, type ExitEstimate } from './exit-detector'
 import { imuMagnitudes, refineDeployWithImu, refineExitWithImu, type ImuMagnitudes } from './imu-event-detector'
@@ -134,8 +134,9 @@ function detectFlightEvents(): void {
   }
   cachedDeployDetection = deploy
   cachedExitEstimate = exit
+  const held = holdModeUntilLineStretch(result.points, deploy)
   if (deploy) {
-    console.log(`Deploy detected (${deploy.lineStretchSource}): lineStretch t=${deploy.lineStretchTime.toFixed(2)}s peak=${deploy.peakDecel.toFixed(1)}m/s² conf=${deploy.confidence.toFixed(2)}`)
+    console.log(`Deploy detected (${deploy.lineStretchSource}): lineStretch t=${deploy.lineStretchTime.toFixed(2)}s peak=${deploy.peakDecel.toFixed(1)}m/s² conf=${deploy.confidence.toFixed(2)}${held ? ` · held ${held} early deploy/canopy points in pre-deploy mode` : ''}`)
   }
   if (exit) {
     console.log(`Exit detected (${exit.pushOffSource}): pushOff t=${exit.pushOffTime.toFixed(2)}s, flying t=${exit.flyingTime.toFixed(2)}s (${(exit.flyingTime - exit.pushOffTime).toFixed(2)}s transition)`)
@@ -492,6 +493,9 @@ async function loadFile(file: File) {
     wind: activeWind ?? zeroWind(),
   }
   result = processGPSFile(text, activePipelineConfig)
+  // Deployment + exit detection first: it holds the pre-deploy mode until line
+  // stretch, which the control solver, charts and scenes all read.
+  detectFlightEvents()
   updateWindStatus()
   loadedTrackText = text
   loadedFlightDateStr = flightDateStr
@@ -687,8 +691,7 @@ async function loadFile(file: File) {
   scene.setEKF(ekfResult.ekf)
   bodyScene.setEKF(ekfResult.ekf)
 
-  // ── Deployment + exit detection (run first so canopy estimator can use phase info) ──
-  detectFlightEvents()
+  // ── Deployment + exit detection ran right after the pipeline ──
   const deployDetection = cachedDeployDetection
 
   // ── Canopy estimation (use current UI control values) ──

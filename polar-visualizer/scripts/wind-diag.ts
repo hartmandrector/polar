@@ -28,7 +28,7 @@ import * as path from 'path'
 import { processGPSFile } from '../src/gps/gps-pipeline.ts'
 import { FlightMode } from '../src/gps/flight-computer.ts'
 import type { GPSPipelinePoint } from '../src/gps/types.ts'
-import { detectDeployment } from '../src/gps-viewer/deploy-detector.ts'
+import { detectDeployment, holdModeUntilLineStretch } from '../src/gps-viewer/deploy-detector.ts'
 import {
   RHO_REF, RESIDUAL_CAP as CAP, windPolarTables, sampleSustained, windCost,
   type PolarTable as DistField, type WindSample as Sample, type WindMode,
@@ -217,6 +217,7 @@ function analyse(j: Jump): JumpResult | null {
   const pipe = quiet(() => processGPSFile(fs.readFileSync(trackPath, 'utf8')))
   const pts = pipe.points
   const dep = quiet(() => detectDeployment(pts))
+  holdModeUntilLineStretch(pts, dep)
   const ls = dep?.lineStretchTime ?? Infinity
   const ws = pts.filter(p => p.flightMode?.mode === FlightMode.WINGSUIT && p.processed.t < ls - 3 && p.processed.airspeed > 20).map(p => toSample(p, 'wingsuit'))
   const cp = pts.filter(p => p.flightMode?.mode === FlightMode.CANOPY && p.processed.t > ls + CANOPY_SETTLE).map(p => toSample(p, 'canopy'))

@@ -88,6 +88,47 @@ function airspeedRate(pts: GPSPipelinePoint[], i: number): number {
   return (pts[i + 1].processed.airspeed - pts[i - 1].processed.airspeed) / dt
 }
 
+/** Flight-computer mode, ignoring any deployment hold */
+function rawMode(p: GPSPipelinePoint): number {
+  return p.flightMode?.rawMode ?? p.flightMode?.mode ?? 0
+}
+
+const MODE_NAMES: Record<number, string> = { 3: 'Wingsuit', 4: 'Freefall', 5: 'Deploy', 6: 'Canopy' }
+
+/**
+ * Hold the pre-deployment mode (wingsuit/freefall) until line stretch.
+ *
+ * Wind at deployment lowers the ground speed, so the flight computer can
+ * switch to DEPLOY/CANOPY seconds early (during the flare / PC toss). Points
+ * from the mode transition up to line stretch are relabelled with the mode
+ * before the transition; their original mode is kept in `rawMode`.
+ * Idempotent: earlier holds are undone first. Returns the number of held points.
+ */
+export function holdModeUntilLineStretch(points: GPSPipelinePoint[], deploy: DeployEstimate | null): number {
+  for (const p of points) {
+    const fm = p.flightMode
+    if (fm?.rawMode !== undefined) {
+      fm.mode = fm.rawMode
+      fm.modeString = MODE_NAMES[fm.rawMode] ?? fm.modeString
+      delete fm.rawMode
+    }
+  }
+  if (!deploy) return 0
+  const from = deploy.transitionIndex
+  const held = from > 0 ? rawMode(points[from - 1]) : 0
+  if (held !== 3 && held !== 4) return 0
+  let n = 0
+  for (let i = from; i < deploy.lineStretchIndex && i < points.length; i++) {
+    const fm = points[i].flightMode
+    if (!fm || (fm.mode !== 5 && fm.mode !== 6)) continue
+    fm.rawMode = fm.mode
+    fm.mode = held
+    fm.modeString = MODE_NAMES[held]
+    n++
+  }
+  return n
+}
+
 // ─── Detector ───────────────────────────────────────────────────────────────
 
 /**
@@ -105,8 +146,8 @@ export function detectDeployment(
   // Look for flight mode transition: WINGSUIT(3) or FREEFALL(4) → DEPLOY(5) or CANOPY(6)
   let deployTransitionIdx = -1
   for (let i = 1; i < points.length; i++) {
-    const prev = points[i - 1].flightMode?.mode ?? 0
-    const curr = points[i].flightMode?.mode ?? 0
+    const prev = rawMode(points[i - 1])
+    const curr = rawMode(points[i])
     if ((prev === 3 || prev === 4) && (curr === 5 || curr === 6)) {
       deployTransitionIdx = i
       break

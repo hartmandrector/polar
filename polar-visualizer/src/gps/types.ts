@@ -177,6 +177,8 @@ export interface FlightModeOutput {
   modeString: string;      // human-readable mode label
   deployConfidence: number;
   landingConfidence: number;
+  /** Flight-computer mode before the deployment hold (set only on held points, see holdModeUntilLineStretch) */
+  rawMode?: number;
 }
 
 /** Body-axis angular rates via inverse DKE from Euler angles */

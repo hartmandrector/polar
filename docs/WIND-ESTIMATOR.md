@@ -178,7 +178,7 @@ The first iteration does a **single pass** with no loop back from the control so
 
 ### 6.1 Mode-aware residual
 
-Each sample gets a mode from `FlightComputer`, plus the deployment window from the step-2 events.
+Each sample gets a mode from `FlightComputer`, plus the deployment window from the step-2 events. Wingsuit/freefall is held until line stretch (`holdModeUntilLineStretch`; see GPS-VIEWER.md, "Anchors and Timing"), so an early ground-speed switch at a windy opening doesn't tag the flare as canopy.
 
 | Mode | Model | Notes |
 |---|---|---|
