@@ -463,6 +463,28 @@ html, body {
   height: calc(100% - 28px);
 }
 
+/* Header readout: wind │ lift/sink │ total + inclination, outlined like the canvas labels */
+#wind-flag-panel .chart-header {
+  container-type: inline-size;
+  height: 28px;
+  box-sizing: border-box;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+#wind-flag-label span {
+  font: bold min(14px, 2.5cqw) / 20px Consolas, monospace;
+  -webkit-text-stroke: 3px rgba(10, 14, 28, 0.75);
+  paint-order: stroke fill;
+  cursor: default;
+}
+
+#wind-flag-label .wf-wind { color: rgb(70, 195, 255); }
+#wind-flag-label .wf-lift { color: rgb(110, 230, 140); }
+#wind-flag-label .wf-sink { color: rgb(255, 120, 120); }
+#wind-flag-label .wf-total { color: rgb(215, 222, 240); }
+#wind-flag-label .wf-sep { color: rgba(150, 160, 200, 0.8); padding: 0 0.6em; }
+
 #speed-polar-chart canvas,
 #readout-panel #readout {
   background: transparent !important;
