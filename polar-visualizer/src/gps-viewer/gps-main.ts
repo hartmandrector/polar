@@ -13,7 +13,8 @@ import { GPSReplay } from './gps-replay'
 import { GPSScene } from './gps-scene'
 import { BodyFrameScene } from './body-frame-scene'
 import { MomentInset } from './moment-inset'
-import { InertialLegend, BodyFrameLegend } from './scene-legend'
+import { InertialLegend, BodyFrameLegend, StartMetricsLegend } from './scene-legend'
+import { StartMetrics } from './start-metrics'
 import { CaptureHandler } from './capture-handler'
 import { parseHeadSensorCSV, type HeadSensorPoint } from './head-sensor'
 import { EskfRunner, EskfCancelledError, fileCacheKey, textCacheKey } from './eskf-client'
@@ -59,7 +60,7 @@ function writebackFixedRates(points: GPSPipelinePoint[]) {
   }
 }
 import { KeyframeEditor } from './keyframe-editor'
-import type { CaptureSessionState } from './capture-session'
+import type { CaptureSessionState, OverlayMode } from './capture-session'
 import { VideoSync } from './video-sync'
 
 // ─── DOM Elements ───────────────────────────────────────────────────────────
@@ -84,6 +85,11 @@ let bodyScene: BodyFrameScene | null = null
 let momentInset: MomentInset | null = null
 let inertialLegend: InertialLegend | null = null
 let bodyLegend: BodyFrameLegend | null = null
+let inertialStartLegend: StartMetricsLegend | null = null
+let bodyStartLegend: StartMetricsLegend | null = null
+let startMetrics: StartMetrics | null = null
+let legendIndex = 0
+let legendFraction = 0
 let captureHandler: CaptureHandler | null = null
 let result: PipelineResult | null = null
 let activePipelineConfig: PipelineConfig | null = null
@@ -134,6 +140,7 @@ function detectFlightEvents(): void {
   }
   cachedDeployDetection = deploy
   cachedExitEstimate = exit
+  startMetrics = exit ? new StartMetrics(result.points, exit) : null
   const held = holdModeUntilLineStretch(result.points, deploy)
   if (deploy) {
     console.log(`Deploy detected (${deploy.lineStretchSource}): lineStretch t=${deploy.lineStretchTime.toFixed(2)}s peak=${deploy.peakDecel.toFixed(1)}m/s² conf=${deploy.confidence.toFixed(2)}${held ? ` · held ${held} early deploy/canopy points in pre-deploy mode` : ''}`)
@@ -177,6 +184,7 @@ function recalcCanopy() {
     accelWindowSize: 21,
   })
   writebackFixedRates(result.points)
+  updateLegends(legendIndex, legendFraction)
 }
 
 trimSlider.addEventListener('input', () => {
@@ -543,6 +551,7 @@ async function loadFile(file: File) {
   // Apply control solver state from checkbox (handles default-checked on first load)
   scene.setControlSolverEnabled(controlSolverToggle.checked)
   bodyScene.setControlSolverEnabled(controlSolverToggle.checked)
+  applyDisplayOptions()
 
   // Moment inset in sidebar
   if (!momentInset) {
@@ -557,6 +566,11 @@ async function loadFile(file: File) {
   if (!bodyLegend) {
     bodyLegend = new BodyFrameLegend(document.getElementById('body-box')!)
   }
+  if (!inertialStartLegend) {
+    inertialStartLegend = new StartMetricsLegend(document.getElementById('inertial-box')!)
+    bodyStartLegend = new StartMetricsLegend(document.getElementById('body-box')!)
+  }
+  applyOverlayMode()
 
   // Set aero overlay config from A5 segments model
   const polar = a5segmentsContinuous
@@ -780,7 +794,7 @@ async function loadFile(file: File) {
       updateReadout(index)
       updateMomentInset()
       updateChartPolar()
-      updateLegends(index)
+      updateLegends(index, fraction)
       updateTransport(t, dur)
       applyKeyframeCameras(t)
       // Video sync: only does work when a video file is loaded.
@@ -801,6 +815,7 @@ async function loadFile(file: File) {
   scene.setIndex(0)
   bodyScene.setIndex(0)
   updateReadout(0)
+  updateLegends(0)
   updateTransport(0, dur)
 
   // ── Capture Handler ──
@@ -814,7 +829,7 @@ async function loadFile(file: File) {
         updateReadout(index)
         updateMomentInset()
         updateChartPolar()
-        updateLegends(index)
+        updateLegends(index, fraction)
         // Apply keyframe cameras for capture
         if (result) {
           const t = result.points[Math.min(index, result.points.length - 1)].processed.t
@@ -996,10 +1011,16 @@ function updateChartPolar() {
   charts.setSolvedControls(defaultControls(), idx)
 }
 
-function updateLegends(index: number) {
+function updateLegends(index: number, fraction = 0) {
   if (!result) return
   const pt = result.points[index]
   if (!pt) return
+  legendIndex = index
+  legendFraction = fraction
+
+  const metrics = startMetrics?.at(index, fraction) ?? null
+  inertialStartLegend?.update(metrics)
+  bodyStartLegend?.update(metrics)
 
   inertialLegend?.update(pt)
 
@@ -1039,14 +1060,51 @@ function updateLegends(index: number) {
 const readoutEl = document.getElementById('readout')!
 
 // ─── Overlay toggle ─────────────────────────────────────────────────────────
-const overlayToggle = document.getElementById('overlay-toggle') as HTMLInputElement
-overlayToggle.addEventListener('change', () => {
-  const show = overlayToggle.checked
-  document.querySelectorAll('.scene-legend').forEach(el => {
-    ;(el as HTMLElement).style.display = show ? '' : 'none'
+const overlaySelect = document.getElementById('overlay-mode') as HTMLSelectElement
+function readOverlayMode(): OverlayMode {
+  return overlaySelect.value === 'start' ? 'start' : overlaySelect.value === 'none' ? 'none' : 'data'
+}
+function applyOverlayMode() {
+  const mode = readOverlayMode()
+  document.querySelectorAll<HTMLElement>('.data-legend').forEach(el => {
+    el.style.display = mode === 'data' ? '' : 'none'
   })
-  readoutEl.style.display = show ? '' : 'none'
-})
+  document.querySelectorAll<HTMLElement>('.start-metrics-legend').forEach(el => {
+    el.style.display = mode === 'start' ? '' : 'none'
+  })
+  readoutEl.style.display = mode === 'data' ? '' : 'none'
+  updateLegends(legendIndex, legendFraction)
+}
+overlaySelect.addEventListener('change', applyOverlayMode)
+
+// ─── Scene display toggles ──────────────────────────────────────────────────
+const displayToggles = {
+  forcesVisible: document.getElementById('forces-toggle') as HTMLInputElement,
+  rotationRatesVisible: document.getElementById('rotation-rates-toggle') as HTMLInputElement,
+  rotationAccelsVisible: document.getElementById('rotation-accels-toggle') as HTMLInputElement,
+  accelBallVisible: document.getElementById('accel-ball-toggle') as HTMLInputElement,
+  positionTrailsVisible: document.getElementById('position-trails-toggle') as HTMLInputElement,
+}
+
+function readDisplayOptions(): import('./capture-session').GPSDisplayOptions {
+  return {
+    forcesVisible: displayToggles.forcesVisible.checked,
+    rotationRatesVisible: displayToggles.rotationRatesVisible.checked,
+    rotationAccelsVisible: displayToggles.rotationAccelsVisible.checked,
+    accelBallVisible: displayToggles.accelBallVisible.checked,
+    positionTrailsVisible: displayToggles.positionTrailsVisible.checked,
+  }
+}
+
+function applyDisplayOptions() {
+  const options = readDisplayOptions()
+  scene?.setDisplayOptions(options)
+  bodyScene?.setDisplayOptions(options)
+}
+
+for (const toggle of Object.values(displayToggles)) {
+  toggle.addEventListener('change', applyDisplayOptions)
+}
 
 // ─── Control Solver toggle ──────────────────────────────────────────────────
 const controlSolverToggle = document.getElementById('control-solver-toggle') as HTMLInputElement
@@ -2099,6 +2157,7 @@ function openKfEditPopup(type: 'inertial' | 'body', index: number, markerEl: HTM
   charts?.setCursor(idx)
   updateReadout(idx)
   updateTransport(kf.t, result?.duration ?? 0)
+  updateLegends(idx)
 
   // Subscribe to live camera changes
   const unsubscribe = activeScene.onCameraChange(updatePopupReadout)
@@ -2428,7 +2487,9 @@ function buildCaptureSession(): CaptureSessionState | null {
     eskfGpsShift: readEskfGpsShift(),
     trimOffset: parseFloat(trimSlider.value) || 10,
     rollMethod: rollSelect.value,
-    displayOverlays: overlayToggle.checked,
+    displayOverlays: readOverlayMode() === 'data',
+    overlayMode: readOverlayMode(),
+    ...readDisplayOptions(),
     controlSolver: controlSolverToggle.checked,
     axisHelpers: axisHelperMode.value,
     glbHidden: hideGlbToggle.checked,
@@ -2519,8 +2580,12 @@ async function applyCaptureSession(state: CaptureSessionState) {
   trimSlider.dispatchEvent(new Event('input'))
   rollSelect.value = state.rollMethod
   rollSelect.dispatchEvent(new Event('change'))
-  overlayToggle.checked = state.displayOverlays
-  overlayToggle.dispatchEvent(new Event('change'))
+  overlaySelect.value = state.overlayMode ?? (state.displayOverlays ? 'data' : 'none')
+  applyOverlayMode()
+  for (const key of Object.keys(displayToggles) as (keyof typeof displayToggles)[]) {
+    displayToggles[key].checked = state[key] ?? true
+  }
+  applyDisplayOptions()
   controlSolverToggle.checked = state.controlSolver ?? false
   controlSolverToggle.dispatchEvent(new Event('change'))
   axisHelperMode.value = state.axisHelpers
@@ -2590,6 +2655,24 @@ async function applyCaptureSession(state: CaptureSessionState) {
   }
 
   // Individual URL params
+  const overlays = urlParams.get('overlays')
+  if (overlays != null) {
+    overlaySelect.value = overlays === 'start' ? 'start' : overlays === '0' || overlays === 'false' || overlays === 'none' ? 'none' : 'data'
+    applyOverlayMode()
+  }
+  const displayParams = {
+    forcesVisible: 'forces',
+    rotationRatesVisible: 'rotationRates',
+    rotationAccelsVisible: 'rotationAccels',
+    accelBallVisible: 'accelBall',
+    positionTrailsVisible: 'trails',
+  }
+  for (const key of Object.keys(displayToggles) as (keyof typeof displayToggles)[]) {
+    const value = urlParams.get(displayParams[key])
+    if (value != null) displayToggles[key].checked = value !== '0' && value !== 'false'
+  }
+  applyDisplayOptions()
+
   const autoTrack = urlParams.get('track')
   if (!autoTrack) return
 
@@ -2616,12 +2699,6 @@ async function applyCaptureSession(state: CaptureSessionState) {
   if (roll) {
     rollSelect.value = roll
     rollSelect.dispatchEvent(new Event('change'))
-  }
-
-  const overlays = urlParams.get('overlays')
-  if (overlays != null) {
-    overlayToggle.checked = overlays !== '0' && overlays !== 'false'
-    overlayToggle.dispatchEvent(new Event('change'))
   }
 
   const solver = urlParams.get('solver')

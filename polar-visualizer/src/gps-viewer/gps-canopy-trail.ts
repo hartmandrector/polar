@@ -32,6 +32,7 @@ const CANOPY_TRAIL_POSITION_SCALE = 1.4
 
 export class GPSCanopyTrail {
   private line: THREE.Line | null = null
+  private visible = true
 
   constructor(private readonly worldGroup: THREE.Group) {}
 
@@ -100,11 +101,13 @@ export class GPSCanopyTrail {
       transparent: true,
     })
     this.line = new THREE.Line(geometry, material)
+    this.line.visible = this.visible
     this.worldGroup.add(this.line)
   }
 
   /** Show or hide the trail line without rebuilding geometry. */
   setVisible(visible: boolean): void {
+    this.visible = visible
     if (this.line) this.line.visible = visible
   }
 

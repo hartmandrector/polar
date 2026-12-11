@@ -250,7 +250,13 @@ The sidebar **wind flag** panel (under the speed polar) shows the wind at the cu
 
 It is updated by `updateReadout`. The speed polar and wind flag share a `#speed-polar-group` wrapper, so the playwright-capture repo screenshots both together into `polar-speed-chart_<date>`. It falls back to `#speed-polar-chart` alone on older builds.
 
-On the speed polar, the red cursor uses air velocity (wind-corrected). The **orange ring** is the same point computed from ground velocity, with no wind.
+On the speed polar, the **blue marker** uses wind-corrected sustained speeds to
+show where the vehicle is flying on its aerodynamic polar. The **orange ring**
+uses sustained speeds computed from ground velocity, with no wind, and carries
+the **orange 8-second trail** to emphasize the earth-referenced flight history.
+The wind-corrected marker has no trail. The separate dynamic-speed trail (actual
+ground horizontal speed versus vertical speed) stays purple. CL/CD and L/D
+views keep their existing trace and cursor colors.
 
 | Option | Behaviour |
 |---|---|
@@ -284,11 +290,59 @@ The `KeyframeEditor` supports per-scene camera keyframes for video production:
 - Capture range (start/end) for trimming output
 - Timeline track UI with diamond markers below the transport bar
 
+## Start Metrics Overlay
+
+The **Display overlays** dropdown selects **None**, **Data overlays** (the
+existing legends and readout), or **Start metrics**. Start metrics replaces the
+data legends in both 3D panes; it does not change any geometry visibility toggles.
+The **Start metrics** heading and all metric rows form a compact left-aligned
+column, with a small tab-like gap between labels and values.
+
+The start overlay always shows elapsed time since the detected push-off and
+current total GPS speed (3D ground-relative speed, in mph). The three metrics
+count with the current position, speed, and elapsed time until their own event,
+then display **locked** values:
+
+- **First 1:1:** the first sample after exit with horizontal GPS speed at least
+  downward speed. Shows horizontal displacement `x`, vertical position `y`
+  (negative below exit), total GPS speed, and elapsed time.
+- **Cross 1:1:** horizontal displacement from exit reaches altitude lost.
+  Shows altitude lost (labelled **Distance**) and elapsed time at the crossing.
+- **Feather:** horizontal displacement from exit at 200 m below exit, plus
+  elapsed time.
+
+The definitions follow CloudBASE's start geometry: horizontal distance is radial
+displacement, not accumulated path length; first/cross 1:1 ignore the first 5 m
+of drop to reject launch noise. Cross and feather crossings are linearly
+interpolated between bracketing samples (without extrapolation); first 1:1 uses
+the first qualifying sample. Polar uses its smoothed NED positions/velocities
+and its detected exit, including IMU refinement when available, so exact values
+may differ from CloudBASE's raw GPS and exit labels.
+
+Before exit the metric counters wait at zero. If no exit is detected the overlay
+explicitly reports **Exit not detected**. Unreached metrics remain live rather
+than displaying a fabricated final result. Scrubbing backward unlocks metrics as
+appropriate; the calculation is independent of playback history. Live playback
+and PNG capture interpolate the counters between GPS samples.
+
 ## Automated PNG Capture
 
 The capture system serializes the complete viewer state into URL parameters for headless Playwright rendering:
 
 ### URL Parameters
+
+The PNG Capture panel has independent checkboxes for force lines (lift/drag/side)
+and their reference velocity arrows together, rotation rate arcs, rotation
+acceleration and per-segment moment arcs together, the white acceleration ball,
+and position trails (pilot and canopy). They affect both
+scenes immediately, including while paused, and are preserved in capture sessions
+and generated capture URLs. All default to enabled; older sessions without these
+settings keep the existing display. The acceleration-ball checkbox controls the
+3D ball independently of the arcs; it does not affect the speed chart's
+acceleration marker. The Display overlays dropdown controls the text
+legends/readout separately; its selection is saved as `overlayMode` in capture
+sessions. Older `displayOverlays` booleans still restore Data overlays/None.
+
 | Parameter | Example | Description |
 |-----------|---------|-------------|
 | `track` | `07-29-25/TRACK.CSV` | GPS track file path |
@@ -296,7 +350,12 @@ The capture system serializes the complete viewer state into URL parameters for 
 | `headOffset` | `12.34` | Head sensor time offset in seconds (overrides auto-alignment) |
 | `trim` | `10` | Trim offset value |
 | `roll` | `blended` | Roll method |
-| `overlays` | `0` | Display data overlays (0/1) |
+| `overlays` | `start` | Text overlays: `0`/`none` = None, `1`/`data` = Data overlays (default), `start` = Start metrics |
+| `forces` | `0` | Lift/drag/side force lines and reference velocity arrows (0/1, default 1) |
+| `rotationRates` | `0` | Rotation rate arcs (0/1, default 1) |
+| `rotationAccels` | `0` | Rotation acceleration and per-segment moment arcs (0/1, default 1) |
+| `accelBall` | `0` | White 3D acceleration ball (0/1, default 1) |
+| `trails` | `0` | Pilot and canopy position trails (0/1, default 1) |
 | `solver` | `0` | Control solver enabled (0/1) |
 | `axis` | `none` | Axis helper mode |
 | `kf` | `1` | Keyframe mode enabled (0/1) |

@@ -40,6 +40,7 @@ const COL_TRACE3 = 'rgba(120, 220, 120, 0.6)'
 const COL_CURSOR = 'rgba(233, 69, 96, 1.0)'
 const COL_DYNAMIC = 'rgba(80, 255, 180, 0.9)'   // dynamic speed point (green)
 const COL_POLAR_CURSOR = 'rgba(255, 255, 100, 0.9)' // solved polar cursor (yellow)
+const COL_AIR_SS = 'rgba(100, 180, 255, 1.0)'   // wind-corrected sustained speed marker (blue)
 const COL_GROUND_SS = 'rgba(255, 160, 40, 0.95)'   // sustained speeds without wind (orange ring)
 const COL_GRID   = 'rgba(60, 60, 100, 0.3)'
 const COL_TICK   = 'rgba(140, 140, 180, 0.6)'
@@ -277,10 +278,11 @@ export class GPSCharts {
 
     // ── Flight trace (trailing 8 seconds) ──
     const trailData = this.buildTrailData(view)
+    const trailColor = view === 'speed' ? COL_GROUND_SS : COL_TRACE
     datasets.push({
       data: trailData,
-      borderColor: COL_TRACE,
-      backgroundColor: COL_TRACE,
+      borderColor: trailColor,
+      backgroundColor: trailColor,
       pointRadius: 1.5,
       showLine: false,
       order: 0,
@@ -353,8 +355,9 @@ export class GPSCharts {
       })
     }
 
-    // ── Raw sustained cursor (red dot) ──
+    // ── Wind-corrected sustained cursor (blue in speed view) ──
     const cursorPt = this.buildCursorPoint(view)
+    const cursorColor = view === 'speed' ? COL_AIR_SS : COL_CURSOR
 
     // ── Uncorrected (ground-referenced, no wind) sustained speeds — orange ring ──
     if (view === 'speed') {
@@ -374,8 +377,8 @@ export class GPSCharts {
 
     datasets.push({
       data: [cursorPt],
-      borderColor: COL_CURSOR,
-      backgroundColor: COL_CURSOR,
+      borderColor: cursorColor,
+      backgroundColor: cursorColor,
       pointRadius: 6,
       showLine: false,
       order: -3,
@@ -419,7 +422,11 @@ export class GPSCharts {
       if (p.processed.t < minT) continue
       switch (view) {
         case 'polar': result.push({ x: p.aero.cd, y: p.aero.cl }); break
-        case 'speed': result.push({ x: p.aero.sustainedX * (this.speedMph ? 2.237 : 1), y: p.aero.sustainedY * (this.speedMph ? 2.237 : 1) }); break
+        case 'speed': {
+          const groundPoint = this.groundSustainedPoint(p)
+          if (groundPoint) result.push(groundPoint)
+          break
+        }
         case 'ld':    result.push({ x: p.processed.airspeed * 2.237, y: p.aero.cd > 0.001 ? p.aero.cl / p.aero.cd : 0 }); break
       }
     }
@@ -442,9 +449,8 @@ export class GPSCharts {
     return result
   }
 
-  /** Sustained speeds from ground velocity (as if no wind), for comparison with the wind-corrected red dot */
-  private groundSustainedPoint(): { x: number; y: number } | null {
-    const p = this.data[this.cursorIdx]
+  /** Ground-referenced sustained speeds for the orange trail and ring. */
+  private groundSustainedPoint(p = this.data[this.cursorIdx]): { x: number; y: number } | null {
     if (!p) return null
     const q = p.processed
     const [kl, kd] = calculateWingsuitParameters(q.velN, q.velE, q.velD, q.accelN, q.accelE, q.accelD, p.aero.kl, p.aero.kd, p.aero.roll)

@@ -87,6 +87,13 @@ export interface AeroOverlayConfig {
 // ─── Aero Overlay ───────────────────────────────────────────────────────────
 
 export class GPSAeroOverlay {
+  displayOptions: import('./capture-session').GPSDisplayOptions = {
+    forcesVisible: true,
+    rotationRatesVisible: true,
+    rotationAccelsVisible: true,
+    accelBallVisible: true,
+    positionTrailsVisible: true,
+  }
   private group: THREE.Group
   private segArrows: SegmentArrows[] = []
   /** Per-segment CM (pitching moment) arcs at each segment's AC. */
@@ -473,7 +480,7 @@ export class GPSAeroOverlay {
 
       // Lift
       const liftLen = Math.abs(ps.forces.lift) * fScale
-      if (liftLen > MIN_ARROW) {
+      if (this.displayOptions.forcesVisible && liftLen > MIN_ARROW) {
         const dir = ps.forces.lift >= 0 ? liftDirWorld.clone() : liftDirWorld.clone().negate()
         sa.lift.setDirection(dir)
         sa.lift.setLength(liftLen, 0.06, 0.03)
@@ -485,7 +492,7 @@ export class GPSAeroOverlay {
 
       // Drag
       const dragLen = ps.forces.drag * fScale
-      if (dragLen > MIN_ARROW) {
+      if (this.displayOptions.forcesVisible && dragLen > MIN_ARROW) {
         sa.drag.setDirection(dragDirWorld)
         sa.drag.setLength(dragLen, 0.06, 0.03)
         sa.drag.position.copy(segPosWorld)
@@ -496,7 +503,7 @@ export class GPSAeroOverlay {
 
       // Side force
       const sideLen = Math.abs(ps.forces.side) * fScale
-      if (sideLen > MIN_ARROW) {
+      if (this.displayOptions.forcesVisible && sideLen > MIN_ARROW) {
         const dir = ps.forces.side >= 0 ? sideDirWorld.clone() : sideDirWorld.clone().negate()
         sa.side.setDirection(dir)
         sa.side.setLength(sideLen, 0.06, 0.03)
@@ -510,7 +517,7 @@ export class GPSAeroOverlay {
       const velNED = ps.localVelocity
       const velThree = nedToThreeJS(velNED).applyQuaternion(bodyQuat)
       const velLen = velThree.length() * vScale
-      if (velLen > MIN_ARROW) {
+      if (this.displayOptions.forcesVisible && velLen > MIN_ARROW) {
         sa.vel.setDirection(velThree.normalize())
         sa.vel.setLength(velLen, 0.04, 0.02)
         sa.vel.position.copy(segPosWorld)
@@ -532,7 +539,7 @@ export class GPSAeroOverlay {
         cmArc.position.copy(acWorld)
         cmArc.quaternion.copy(bodyQuat)
         cmArc.setMoment(ps.forces.moment)
-        cmArc.visible = Math.abs(ps.forces.moment) > 0.01
+        cmArc.visible = this.displayOptions.rotationAccelsVisible && Math.abs(ps.forces.moment) > 0.01
       }
     }
 
@@ -566,7 +573,7 @@ export class GPSAeroOverlay {
       if (this.axesQuat) accelThree.applyQuaternion(this.axesQuat)
     }
     const offsetLen = accelThree.length() * ACCEL_POS_SCALE
-    if (offsetLen > 0.005) {
+    if (this.displayOptions.accelBallVisible && offsetLen > 0.005) {
       this.accelBall.scale.setScalar(ACCEL_BALL_RADIUS)
       this.accelBall.position.copy(cgWorld).add(accelThree.normalize().multiplyScalar(offsetLen))
       this.accelBall.visible = true
@@ -586,13 +593,13 @@ export class GPSAeroOverlay {
     const rArc = -rSrc * RATE_DEG_SCALE
 
     this.pitchArc.setAngle(qArc)
-    this.pitchArc.visible = Math.abs(qArc) > 0.005
+    this.pitchArc.visible = this.displayOptions.rotationRatesVisible && Math.abs(qArc) > 0.005
 
     this.yawArc.setAngle(rArc)
-    this.yawArc.visible = Math.abs(rArc) > 0.005
+    this.yawArc.visible = this.displayOptions.rotationRatesVisible && Math.abs(rArc) > 0.005
 
     this.rollArc.setAngle(pArc)
-    this.rollArc.visible = Math.abs(pArc) > 0.005
+    this.rollArc.visible = this.displayOptions.rotationRatesVisible && Math.abs(pArc) > 0.005
 
     // Angular acceleration arcs (inner) — ω̇ = (ṗ, q̇, ṙ) from fixed orientation pass
     // Scale: 200 deg/s² fills 3/4 circle
@@ -605,13 +612,13 @@ export class GPSAeroOverlay {
     const rDotArc = -rDotSrc * ACCEL_DEG_SCALE
 
     this.pitchRateArc.setAngle(qDotArc)
-    this.pitchRateArc.visible = Math.abs(qDotArc) > 0.005
+    this.pitchRateArc.visible = this.displayOptions.rotationAccelsVisible && Math.abs(qDotArc) > 0.005
 
     this.yawRateArc.setAngle(rDotArc)
-    this.yawRateArc.visible = Math.abs(rDotArc) > 0.005
+    this.yawRateArc.visible = this.displayOptions.rotationAccelsVisible && Math.abs(rDotArc) > 0.005
 
     this.rollRateArc.setAngle(pDotArc)
-    this.rollRateArc.visible = Math.abs(pDotArc) > 0.005
+    this.rollRateArc.visible = this.displayOptions.rotationAccelsVisible && Math.abs(pDotArc) > 0.005
 
     // Position moment group at CG and rotate to body orientation
     this.momentGroup.position.copy(cgWorld)

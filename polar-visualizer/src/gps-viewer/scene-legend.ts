@@ -9,6 +9,7 @@
  */
 
 import type { GPSPipelinePoint } from '../gps/types'
+import type { StartMetricsSnapshot } from './start-metrics'
 
 // ─── Color palette (matches gps-aero-overlay.ts) ───────────────────────────
 const C = {
@@ -56,7 +57,7 @@ export class InertialLegend {
 
   constructor(parent: HTMLElement) {
     this.el = document.createElement('div')
-    this.el.className = 'scene-legend'
+    this.el.className = 'scene-legend data-legend'
     parent.appendChild(this.el)
   }
 
@@ -92,6 +93,43 @@ export class InertialLegend {
 
 // ─── Body Frame Legend ──────────────────────────────────────────────────────
 
+export class StartMetricsLegend {
+  private el: HTMLDivElement
+
+  constructor(parent: HTMLElement) {
+    this.el = document.createElement('div')
+    this.el.className = 'scene-legend start-metrics-legend'
+    this.el.style.display = 'none'
+    parent.appendChild(this.el)
+  }
+
+  update(d: StartMetricsSnapshot | null) {
+    if (!d) {
+      this.el.innerHTML = section('Start metrics') + row('Status', 'Exit not detected', C.mode, C.mode)
+      return
+    }
+
+    const time = (t: number) => `${t.toFixed(1)} s`
+    const speed = (v: number) => `${(v * 2.237).toFixed(0)} mph`
+    const title = (name: string, reached: boolean) => section(`${name} · ${reached ? 'locked' : d.beforeExit ? 'waiting for exit' : 'counting'}`)
+    this.el.innerHTML = [
+      section('Start metrics'),
+      row('Time', time(d.time), C.white),
+      row('Speed (GPS)', speed(d.speed), C.vel, C.vel),
+      title('First 1:1', d.first11.reached),
+      row('x / y', `${d.first11.x.toFixed(0)} / ${d.first11.y.toFixed(0)} m`, C.lift, C.lift),
+      row('Speed', speed(d.first11.speed), C.lift, C.lift),
+      row('Time', time(d.first11.t), C.lift, C.lift),
+      title('Cross 1:1', d.cross11.reached),
+      row('Distance', `${(-d.cross11.y).toFixed(0)} m`, C.mode, C.mode),
+      row('Time', time(d.cross11.t), C.mode, C.mode),
+      title('Feather', d.feather.reached),
+      row('Distance', `${d.feather.x.toFixed(0)} m`, C.section, C.section),
+      row('Time', time(d.feather.t), C.section, C.section),
+    ].join('')
+  }
+}
+
 export interface BodyLegendData {
   pt: GPSPipelinePoint
   converged: boolean
@@ -111,7 +149,7 @@ export class BodyFrameLegend {
 
   constructor(parent: HTMLElement) {
     this.el = document.createElement('div')
-    this.el.className = 'scene-legend'
+    this.el.className = 'scene-legend data-legend'
     parent.appendChild(this.el)
   }
 

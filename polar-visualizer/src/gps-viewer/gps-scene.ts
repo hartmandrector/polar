@@ -76,6 +76,7 @@ export class GPSScene {
   // Data
   private data: GPSPipelinePoint[] = []
   private currentIndex = 0
+  private currentFraction = 0
 
   // Aero overlay
   private aeroOverlay: GPSAeroOverlay
@@ -419,11 +420,13 @@ export class GPSScene {
     const geometry = new THREE.BufferGeometry().setFromPoints(this.trailPositions)
     const material = new THREE.LineBasicMaterial({ color: 0xffffff, opacity: 0.4, transparent: true })
     this.trail = new THREE.Line(geometry, material)
+    this.trail.visible = this.aeroOverlay.displayOptions.positionTrailsVisible
     this.worldGroup.add(this.trail)
   }
 
   setIndex(index: number, fraction = 0) {
     this.currentIndex = Math.max(0, Math.min(index, this.data.length - 1))
+    this.currentFraction = fraction
 
     if (!this.model || this.data.length === 0) return
 
@@ -460,7 +463,7 @@ export class GPSScene {
     const isLanding = mode === 7
 
     // Canopy trail: visible only when canopy model would be shown
-    this.canopyTrail.setVisible(canopyPhase)
+    this.canopyTrail.setVisible(canopyPhase && this.aeroOverlay.displayOptions.positionTrailsVisible)
 
     // Use current canopy state, or fall back to last valid when estimator loses lock
     const effectiveCs = (cs && cs.valid) ? cs
@@ -676,6 +679,14 @@ export class GPSScene {
   setControlSolverEnabled(enabled: boolean) {
     this.aeroOverlay.enableControlSolver = enabled
     this.canopyAeroOverlay.enableControlSolver = enabled
+  }
+
+  setDisplayOptions(options: import('./capture-session').GPSDisplayOptions) {
+    this.aeroOverlay.displayOptions = options
+    this.canopyAeroOverlay.displayOptions = options
+    if (this.trail) this.trail.visible = options.positionTrailsVisible
+    if (!options.positionTrailsVisible) this.canopyTrail.setVisible(false)
+    this.setIndex(this.currentIndex, this.currentFraction)
   }
 
   setCanopyConstraint(constraint: import('./control-solver').CanopyControlConstraint) {

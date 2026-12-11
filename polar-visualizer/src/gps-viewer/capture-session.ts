@@ -6,7 +6,17 @@
  * with this state, and the viewer auto-configures everything.
  */
 
-export interface CaptureSessionState {
+export type OverlayMode = 'none' | 'data' | 'start'
+
+export interface GPSDisplayOptions {
+  forcesVisible: boolean
+  rotationRatesVisible: boolean
+  rotationAccelsVisible: boolean
+  accelBallVisible: boolean
+  positionTrailsVisible: boolean
+}
+
+export interface CaptureSessionState extends Partial<GPSDisplayOptions> {
   /** Schema version */
   version: 1
 
@@ -34,8 +44,10 @@ export interface CaptureSessionState {
   /** Roll method: 'aero' | 'coordinated' | 'full' | 'blended' */
   rollMethod: string
 
-  /** Show data overlays */
+  /** Legacy data-overlay toggle; overlayMode takes precedence when present. */
   displayOverlays: boolean
+  /** Text overlay selection; absent = legacy displayOverlays boolean. */
+  overlayMode?: OverlayMode
 
   /** Show control solver output */
   controlSolver: boolean

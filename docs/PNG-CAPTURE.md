@@ -6,6 +6,22 @@ Capture the GPS viewer dual-scene display as PNG image sequences for video produ
 
 ## Architecture
 
+The PNG Capture panel has independent display checkboxes for force lines and
+reference velocity arrows together, rotation rate arcs, rotation acceleration
+and per-segment moment arcs together, the white 3D acceleration ball, and position
+trails.
+Capture sessions save these as `forcesVisible`, `rotationRatesVisible`,
+`rotationAccelsVisible`, `accelBallVisible`, and `positionTrailsVisible`; generated
+URLs carry `forces`, `rotationRates`, `rotationAccels`, `accelBall`, and `trails`
+(0/1). Missing settings
+default to enabled for compatibility with older sessions.
+
+The **Display overlays** dropdown selects None, Data overlays, or Start metrics.
+Sessions save `overlayMode` (`none`, `data`, `start`); legacy `displayOverlays`
+booleans are still accepted. Generated URLs use `overlays=0`, `overlays=1`, or
+`overlays=start`. Start-metric counters interpolate to the capture frame time and
+freeze independently at each milestone, just as in live replay.
+
 ```
 ┌─────────────────────┐         postMessage          ┌──────────────────────┐
 │  playwright-capture  │ ──────────────────────────▶  │   polar-visualizer   │

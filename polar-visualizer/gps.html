@@ -209,9 +209,33 @@
                 </div>
               </div>
               <div style="margin-bottom:8px;">
-                <label style="font-size:11px;color:#8090a0;cursor:pointer;">
-                  <input type="checkbox" id="overlay-toggle" checked style="accent-color:#e94560;vertical-align:middle;">
-                  Display data overlays
+                <label for="overlay-mode" style="font-size:11px;color:#8090a0;display:block;margin-bottom:3px;">Display overlays</label>
+                <select id="overlay-mode" style="width:100%;padding:4px;background:#1a1e2e;color:#d0d8e0;border:1px solid #2a3040;border-radius:3px;font-size:12px;">
+                  <option value="none">None</option>
+                  <option value="data" selected>Data overlays</option>
+                  <option value="start">Start metrics</option>
+                </select>
+              </div>
+              <div style="margin-bottom:8px;display:grid;gap:4px;font-size:11px;color:#8090a0;">
+                <label style="cursor:pointer;">
+                  <input type="checkbox" id="forces-toggle" checked style="accent-color:#e94560;vertical-align:middle;">
+                  Force lines + reference velocity
+                </label>
+                <label style="cursor:pointer;">
+                  <input type="checkbox" id="rotation-rates-toggle" checked style="accent-color:#e94560;vertical-align:middle;">
+                  Rotation rate arcs
+                </label>
+                <label style="cursor:pointer;">
+                  <input type="checkbox" id="rotation-accels-toggle" checked style="accent-color:#e94560;vertical-align:middle;">
+                  Rotation acceleration + segment moment arcs
+                </label>
+                <label style="cursor:pointer;">
+                  <input type="checkbox" id="accel-ball-toggle" checked style="accent-color:#e94560;vertical-align:middle;">
+                  Acceleration ball
+                </label>
+                <label style="cursor:pointer;">
+                  <input type="checkbox" id="position-trails-toggle" checked style="accent-color:#e94560;vertical-align:middle;">
+                  Position trails (pilot / canopy)
                 </label>
               </div>
               <div style="margin-bottom:8px;">

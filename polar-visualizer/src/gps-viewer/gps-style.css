@@ -193,6 +193,17 @@ html, body {
   text-align: right;
 }
 
+.start-metrics-legend .legend-row {
+  display: grid;
+  grid-template-columns: 11ch max-content;
+  justify-content: start;
+  gap: 1ch;
+}
+
+.start-metrics-legend .legend-value {
+  text-align: left;
+}
+
 /* ─── Transport Bar ─────────────────────────────────────────── */
 
 #transport {

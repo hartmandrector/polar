@@ -9,7 +9,12 @@ You can preload almost any scenario via the URL — far easier than driving the 
 | `track` | path to TRACK.CSV under `/public/` (no leading `/`) | Auto-loads flight, e.g. `track=07-29-25/TRACK.CSV` |
 | `trim` | number (degrees) | Canopy trim offset |
 | `roll` | `gps`, `blended`, `kalman`, etc. | Roll estimation method |
-| `overlays` | `0` / `1` | Show/hide aero overlay arrows |
+| `overlays` | `0` / `1` / `start` | Text overlay dropdown: `0`/`none` = None; `1`/`data` = Data overlays (default); `start` = Start metrics in both panes. Does not change scene geometry |
+| `forces` | `0` / `1` | Show/hide lift, drag, and side force lines together with reference velocity arrows in both scenes (default `1`) |
+| `rotationRates` | `0` / `1` | Show/hide rotation rate arcs in both scenes (default `1`) |
+| `rotationAccels` | `0` / `1` | Show/hide rotation acceleration and per-segment moment arcs in both scenes (default `1`) |
+| `accelBall` | `0` / `1` | Show/hide the white 3D acceleration ball in both scenes (default `1`); the speed-chart marker is unchanged |
+| `trails` | `0` / `1` | Show/hide pilot and canopy position trails in both scenes (default `1`) |
 | `solver` | `0` / `1` | Enable Pass-2 control inversion solver |
 | `axis` | `none`, `euler`, `body`, `both` | Axis-helper visibility |
 | `kf` | `0` / `1` | Enable keyframe overrides |
