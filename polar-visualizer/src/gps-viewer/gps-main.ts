@@ -20,7 +20,7 @@ import { parseHeadSensorCSV, type HeadSensorPoint } from './head-sensor'
 import { EskfRunner, EskfCancelledError, fileCacheKey, textCacheKey } from './eskf-client'
 import { WindEstimatorRunner } from './wind-estimator-client'
 import { WindFlag } from './wind-flag'
-import type { WindEstimate } from '../gps/wind-estimator'
+import type { WindEstimate, WindEstimatorOptions } from '../gps/wind-estimator'
 import { DEFAULT_POLAR_ESKF_SETTINGS, formatEskfSummary, formatEskfSync, type PolarEskfResult, type PolarEskfSettings } from './eskf-pipeline'
 import { eskfToHeadSensorPoints, headSensorAutoOffset } from './eskf-head-adapter'
 import { parseBellySensorCSV, buildBellyDiagnosticCSV, type BellySensorPoint } from './belly-sensor'
@@ -222,6 +222,10 @@ const CB_ID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
 const cbTrackId = (): string | null => cbTrackInput.value.match(CB_ID_RE)?.[0] ?? null
 const ESTIMATE_FILES = { filter: 'kf-wind.csv', polarfit: 'polarfit-wind.json' } as const
 const windEstimator = new WindEstimatorRunner()
+/** ?windResidual=sustained|acceleration — A/B the Auto estimator's residual metric */
+const windResidualParam = new URLSearchParams(window.location.search).get('windResidual')
+const windEstimatorOptions: Partial<WindEstimatorOptions> =
+  windResidualParam === 'sustained' || windResidualParam === 'acceleration' ? { residual: windResidualParam } : {}
 const windFlag = new WindFlag(document.getElementById('wind-flag') as HTMLCanvasElement, document.getElementById('wind-flag-label'))
 
 /** Status note for a polar-estimator run: per-section fit and any fallbacks */
@@ -362,7 +366,7 @@ async function prepareWind(track: string | null, text: string): Promise<void> {
       windSourceSelect.disabled = windSourceRefresh.disabled = true
       windSourceStatus.textContent = 'Estimating wind from the polars… ~3–5 s'
       try {
-        const est = await windEstimator.run(text)
+        const est = await windEstimator.run(text, windEstimatorOptions)
         hit = { field: est.field, note: describeEstimate(est) }
         windMemo.set(key, hit)
       } catch (e) {

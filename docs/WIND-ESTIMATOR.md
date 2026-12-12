@@ -229,19 +229,34 @@ Lookup: precompute each mode's polar as a dense (CL, CD) table, about 200 points
 
 **As built (W3, `src/gps/wind-estimator.ts`, wind source `Polar estimator, continuous (auto)`):**
 
-- Windowed, no per-sample variant:
+- Sections and anchor:
   - Samples are split into sections: flight (exit + wingsuit) and canopy, also broken at gaps > 2 s.
   - Each section gets a constant-fit anchor (`fitConstantWind` on ≤ 300 decimated samples).
-  - 4 s windows every 0.5 s are each minimised by Nelder–Mead from the anchor, on `windCost` + `windSpeedWeight`·|w|².
+- **Canopy sections** (`fitSectionWindows`):
+  - 3-D windows (`window` 4 s, every `step` 0.5 s) are each minimised by Nelder–Mead from the anchor, on `windCost` + `windSpeedWeight`·|w|².
+  - Turns make the horizontal wind observable within a few seconds.
+- **Flight sections** (`fitSectionSplit`), using split time scales:
+  - The horizontal wind changes slowly, but wall/ridge lift changes within seconds.
+  - In straight flight, lift and along-track wind are nearly degenerate. A single short 3-D window can't separate them, so it under-fits strong lift. On 26-05-24, lift was split into fake horizontal wind and the trail sat off the polar mid-flight.
+  - The fit alternates `iterations` (3) passes:
+    - **Vertical:** wD is fitted per `verticalSlice` (1 s), with the horizontal wind held fixed. It uses a 1-D scan plus golden-section search, then RTS smoothing (`verticalProcessNoise` 2 (m/s)²/s).
+    - **Horizontal:** wN/wE are fitted on `horizontalWindow` (10 s) windows every `horizontalStep` (5 s), with each sample's wD held fixed. It uses 2-D Nelder–Mead, then RTS smoothing (`horizontalProcessNoise` 0.1 (m/s)²/s).
+  - A section shorter than the window gets one horizontal window.
 - Confidence:
   - A finite-difference Hessian of the window cost gives each window a variance. A straight window is poorly determined across track and gets a large variance.
   - The effective sample count is capped at 2 Hz × window, because GNSS samples are strongly correlated.
   - `conf = 1 − σ_h,max / 3 m/s`.
-- Smoothing: a per-axis random-walk Kalman filter + RTS pass (`processNoise` 0.1 (m/s)²/s) merges the windows, so weak windows lean on their neighbours. Output is a `WindContinuous` with `conf` and `epochMs`.
+- Smoothing: a per-axis random-walk Kalman filter + RTS pass merges the windows (canopy `processNoise` 0.1 (m/s)²/s), so weak windows lean on their neighbours. Output is a `WindContinuous` with `conf` and `epochMs`.
+- Split-model results (flight rms in m/s, old 3-D windows → split): 26-05-24 0.90 → 0.17 (lift about 6 m/s at 19–21 s), 08-17-2022 0.90 → 0.24, 05-04-2025-1 0.43 → 0.31, 06-07-2023 0.61 → 0.37, 2026-11-22 0.56 → 0.39. Most other jumps are equal or slightly better. 2026-11-23 (a 16 s flight) went 0.26 → 0.43: the short windows absorbed exit transients there. Canopy results are unchanged.
 - Robustness: each fallback adds a warning, shown on the status line.
-  - A section with implausible wind for > 2 s (> 25 m/s horizontal or > 6 m/s vertical) falls back to its constant fit, or to zero.
+  - A section with implausible wind for > 2 s (> 25 m/s horizontal or > 12 m/s vertical) falls back to its constant fit, or to zero. The constant fit searches vertical wind −4…+12 m/s.
   - A section that doesn't beat zero wind by 20% goes to zero.
   - A section whose constant fit beats the continuous estimate by 10% uses the constant fit.
+- Residual metric (`residual` option, default `'acceleration'`; A/B in the viewer with `?windResidual=sustained`):
+  - `wse.ts` solves kl, kd and the aerodynamic roll exactly from air velocity and measured acceleration (round trip ~5e-9). Putting kl/kd on the polar with that roll leaves an acceleration error entirely in the lift/drag plane, of size g·v²·|Δk|. So an acceleration check is the polar distance with a different weight. Roll comes out of every solve, so the ESKF (head-mounted) attitude is never needed.
+  - `'acceleration'` scales the polar distance d by (v/|vs|)²·v_ref/|vs| (v_ref 40 m/s wingsuit, 11 m/s canopy; capped at 4). Steady flight keeps weight ≈ 1, slow exit samples count less, and high-g pull-outs and flares count more.
+  - Over 21 tracks (rms acceleration-equivalent m/s), flight went 0.297 → 0.281, canopy 0.356 → 0.313, and exit was unchanged (0.391 → 0.392). The exit problem is model validity (standing, push-off), not weighting.
+  - Against the CloudBASE manual winds (2026-11-22/23), flight horizontal error improved slightly (3.74 → 3.46, 0.88 → 0.86 m/s), but canopy got slightly worse (4.97 → 6.15, 3.63 → 3.93). The manual canopy winds themselves sit 2–2.5 m/s off the polar, so this is not conclusive.
 - The canopy table now also has one-sided brake and front-riser inputs (turning). This brought the Dome canopy rms from 0.30 to 0.18 m/s and its direction toward CloudBASE.
 - Runs in `src/gps-viewer/wind-estimator-worker.ts`:
   - the zero-wind pipeline → `detectDeployment` → `windSamples` → `estimateWind`;
@@ -288,7 +303,7 @@ The default fit is the user's design:
 
 Optimiser: a small GA in the style of `optimizeflare.ts` (population about 50–100, truncation, Gaussian mutation on speed/dir/incl). Because the problem is low-dimensional per section, Nelder–Mead or least squares may be enough; use whichever is more robust. Tune against fixtures.
 
-**Robustness rule (non-negotiable):** the estimate must never make a track worse than zero wind. If the fitted wind's total polar residual is not clearly below zero wind's, or the wind is implausible (more than 25 m/s, or |vertical| more than 6 m/s for a sustained period), fall back to zero or manual wind and show a warning in the panel.
+**Robustness rule (non-negotiable):** the estimate must never make a track worse than zero wind. If the fitted wind's total polar residual is not clearly below zero wind's, or the wind is implausible (more than 25 m/s, or |vertical| more than 12 m/s for a sustained period), fall back to zero or manual wind and show a warning in the panel.
 
 ## 7. Roll / decomposition methods
 

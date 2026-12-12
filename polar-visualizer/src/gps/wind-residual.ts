@@ -187,16 +187,41 @@ export function tableFor(tables: WindPolarTables, mode: WindMode): PolarTable {
   return mode === 'canopy' ? tables.canopy : tables.wingsuit
 }
 
-/** Distance [m/s] of a sample from its mode's polar under wind w */
-export function sampleResidual(tables: WindPolarTables, s: WindSample, wN: number, wE: number, wD: number): number {
+/**
+ * 'sustained': distance to the polar in sustained-speed space [m/s].
+ * 'acceleration': the same miss expressed as the acceleration error it causes,
+ *   g·v²·|Δk| ≈ (g/|vs|)·(v/|vs|)²·d, rescaled by a typical sustained speed so steady
+ *   flight keeps weight ≈ 1. Slow samples (exit) count less, fast/high-g ones more,
+ *   matching GNSS acceleration noise. With the solved roll, the 3-axis acceleration
+ *   error lies entirely in the lift/drag plane, so this is the full acceleration check.
+ */
+export type ResidualMetric = 'sustained' | 'acceleration'
+
+/** Typical sustained speed [m/s] per table, the acceleration metric's unit scale */
+const ACCEL_REF_SPEED = { wingsuit: 40, canopy: 11 }
+const ACCEL_WEIGHT_MAX = 4
+
+/** Residual [m/s] of a sample from its mode's polar under wind w */
+export function sampleResidual(
+  tables: WindPolarTables, s: WindSample, wN: number, wE: number, wD: number,
+  metric: ResidualMetric = 'acceleration',
+): number {
   const p = sampleSustained(s, wN, wE, wD)
-  return tableDistance(tableFor(tables, s.mode), p.x, p.y)
+  const d = tableDistance(tableFor(tables, s.mode), p.x, p.y)
+  if (metric === 'sustained') return d
+  const vs = Math.hypot(p.x, p.y)
+  if (!(vs > 1e-3)) return d
+  // v/|vs| at the sample's density (table vs are scaled by rhoScale)
+  const ratio = Math.hypot(s.vN + wN, s.vE + wE, s.vD + wD) * s.rhoScale / vs
+  const ref = s.mode === 'canopy' ? ACCEL_REF_SPEED.canopy : ACCEL_REF_SPEED.wingsuit
+  return d * Math.min(ratio * ratio * ref / vs, ACCEL_WEIGHT_MAX)
 }
 
 /** Weighted mean of capped squared residuals [m²/s²] for a wind (constant, or per sample via a function) */
 export function windCost(
   tables: WindPolarTables, samples: WindSample[],
   wind: WindVec | ((s: WindSample, i: number) => WindVec), cap = RESIDUAL_CAP,
+  metric: ResidualMetric = 'acceleration',
 ): number {
   let sum = 0, wsum = 0
   const at = typeof wind === 'function' ? wind : () => wind
@@ -204,7 +229,7 @@ export function windCost(
     const s = samples[i]
     if (!(s.weight > 0)) continue
     const [wN, wE, wD] = at(s, i)
-    const d = sampleResidual(tables, s, wN, wE, wD)
+    const d = sampleResidual(tables, s, wN, wE, wD, metric)
     sum += s.weight * Math.min(d * d, cap * cap)
     wsum += s.weight
   }
@@ -226,6 +251,7 @@ export interface ConstantWindFitOptions {
   range?: number
   /** Vertical search range [m/s] (+ = rising air) */
   vMin?: number; vMax?: number
+  metric?: ResidualMetric
 }
 
 /**
@@ -237,19 +263,19 @@ export function fitConstantWind(tables: WindPolarTables, samples: WindSample[], 
   const fixedD = opts.wD
   const vLevels: number[] = []
   if (fixedD != null) vLevels.push(fixedD)
-  else for (let v = opts.vMin ?? -4; v <= (opts.vMax ?? 8) + 1e-9; v += 1) vLevels.push(v)
+  else for (let v = opts.vMin ?? -4; v <= (opts.vMax ?? 12) + 1e-9; v += 1) vLevels.push(v)
 
   let best = { wN: 0, wE: 0, wD: vLevels[0], c: Infinity }
   for (const v of vLevels) for (let i = -range; i <= range; i++) for (let k = -range; k <= range; k++) {
-    const c = windCost(tables, samples, [i, k, v])
+    const c = windCost(tables, samples, [i, k, v], RESIDUAL_CAP, opts.metric)
     if (c < best.c) best = { wN: i, wE: k, wD: v, c }
   }
   const b0 = best
   const dvs = fixedD != null ? [0] : [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75]
   for (const dv of dvs) for (let i = -4; i <= 4; i++) for (let k = -4; k <= 4; k++) {
     const wN = b0.wN + i * 0.25, wE = b0.wE + k * 0.25, wD = b0.wD + dv
-    const c = windCost(tables, samples, [wN, wE, wD])
+    const c = windCost(tables, samples, [wN, wE, wD], RESIDUAL_CAP, opts.metric)
     if (c < best.c) best = { wN, wE, wD, c }
   }
-  return { wN: best.wN, wE: best.wE, wD: best.wD, cost: best.c, cost0: windCost(tables, samples, [0, 0, 0]) }
+  return { wN: best.wN, wE: best.wE, wD: best.wD, cost: best.c, cost0: windCost(tables, samples, [0, 0, 0], RESIDUAL_CAP, opts.metric) }
 }
