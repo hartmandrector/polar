@@ -185,6 +185,11 @@ export function parseGenericGPSCSV(content: string): GNSSData[] {
       return (idx >= 0 && idx < cols.length) ? cols[idx].trim() : '';
     };
 
+    // Skip non-data rows such as the FlySight 1 units row: ",(deg),(deg),(m),..."
+    const latStr = getStr('lat');
+    const lonStr = getStr('lon') || getStr('lng');
+    if (isNaN(parseFloat(latStr)) || isNaN(parseFloat(lonStr))) continue;
+
     // Try to get timestamp
     const timeStr = getStr('time') || getStr('isoTime') || getStr('timestamp');
     let timestamp = 0;
