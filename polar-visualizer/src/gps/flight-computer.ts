@@ -281,6 +281,9 @@ export class FlightComputer {
     // Tracks whether speed/climb have entered the canopy-like regime
     // even if getBasicMode doesn't return CANOPY (its zone is narrow).
     // Uses broader criteria: gs < 25, -12 < climb < 0, NOT in freefall zone.
+    // From WINGSUIT, also require the sustained speed to have dropped like a deploy:
+    // a wingsuit in strong lift can show canopy-like ground speed and sink.
+    const sustainedCanopyLike = this.currentMode !== FlightMode.WINGSUIT || vxs < this.cfg.deployVxsThreshold;
     const canopyLike = groundSpeed < 25 && climb > -12 && climb < 0
       && this.fastMode !== FlightMode.FREEFALL && this.fastMode !== FlightMode.GROUND;
     const postWingsuit = this.wingsuitEstablished
@@ -289,7 +292,7 @@ export class FlightComputer {
         || this.currentMode === FlightMode.PLANE
         || this.currentMode === FlightMode.UNKNOWN);
 
-    if (postWingsuit && (this.fastMode === FlightMode.CANOPY || canopyLike)) {
+    if (postWingsuit && sustainedCanopyLike && (this.fastMode === FlightMode.CANOPY || canopyLike)) {
       this.canopyConfidence += (1 - this.canopyConfidence) * 0.3;
     } else if (postWingsuit) {
       this.canopyConfidence *= 0.85;
