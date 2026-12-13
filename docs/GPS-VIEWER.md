@@ -16,6 +16,7 @@ The GPS viewer bridges the gap between the theoretical aerodynamic model and rea
 - Head sensor fusion — quaternion overlay from FlySight fused IMU data, or the in-app ESKF run on raw `SENSOR.CSV`
 - Sensor compensation — IMU-refined exit and line-stretch timing; head-motion (lever-arm) correction of GNSS velocity is implemented but **off by default** (`?headMotion=1`) (see [SENSOR-COMPENSATION-PLAN.md](SENSOR-COMPENSATION-PLAN.md))
 - Wind — 3-D time-varying wind field; airspeed = ground velocity + wind, from a selectable source (CloudBASE pull, filter or polar-fit estimate, URL)
+- Wind vector — optional downwind arrow and marker on a 1 m reference sphere, shown in both inertial and body frames when wind is non-zero; controlled by the `Wind vector (3D)` checkbox and `?windVector=0|1`
 - Deployment sequence rendering with a GPS-driven pilot pendulum
 - Keyframe camera editor for video production
 - Automated PNG capture with full state serialization for Playwright

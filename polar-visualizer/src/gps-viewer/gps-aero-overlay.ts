@@ -93,6 +93,7 @@ export class GPSAeroOverlay {
     rotationAccelsVisible: true,
     accelBallVisible: true,
     positionTrailsVisible: true,
+    windVectorVisible: true,
   }
   private group: THREE.Group
   private segArrows: SegmentArrows[] = []

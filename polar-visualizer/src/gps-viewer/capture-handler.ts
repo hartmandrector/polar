@@ -173,6 +173,7 @@ export class CaptureHandler {
     base.searchParams.set('rotationAccels', session.rotationAccelsVisible === false ? '0' : '1')
     base.searchParams.set('accelBall', session.accelBallVisible === false ? '0' : '1')
     base.searchParams.set('trails', session.positionTrailsVisible === false ? '0' : '1')
+    base.searchParams.set('windVector', session.windVectorVisible === false ? '0' : '1')
     base.searchParams.set('solver', session.controlSolver ? '1' : '0')
     base.searchParams.set('axis', session.axisHelpers)
     base.searchParams.set('glb', session.glbHidden ? '0' : '1')

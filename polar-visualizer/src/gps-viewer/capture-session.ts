@@ -14,6 +14,7 @@ export interface GPSDisplayOptions {
   rotationAccelsVisible: boolean
   accelBallVisible: boolean
   positionTrailsVisible: boolean
+  windVectorVisible: boolean
 }
 
 export interface CaptureSessionState extends Partial<GPSDisplayOptions> {

@@ -31,6 +31,7 @@ import { HeadModelRenderer } from './head-renderer'
 import type { HeadSensorPoint } from './head-sensor'
 import type { CameraSensorPoint, CameraMountOffset } from './camera-sensor'
 import { WingsuitBodySwap } from './wingsuit-body-swap'
+import { GPSWindVector } from './gps-wind-vector'
 
 const MODEL_PATH = '/models/WSV9.glb'
 const CANOPY_PATH = '/models/cp2.gltf'
@@ -74,6 +75,7 @@ export class BodyFrameScene {
   // Aero overlay (in body frame — no rotation needed)
   private aeroOverlay: GPSAeroOverlay
   private canopyAeroOverlay: GPSAeroOverlay
+  private windVector: GPSWindVector
   private wingsuitWireframes: WingsuitWireframes | null = null
   private wingsuitMassOverlay: GpsMassOverlay | null = null
   private wingsuitCgOffsetScene = 0
@@ -138,6 +140,7 @@ export class BodyFrameScene {
     this.canopyAeroOverlay = new GPSAeroOverlay(this.scene)
     this.canopyAeroOverlay.bodyFrame = true
     this.canopyAeroOverlay.canopyMode = true
+    this.windVector = new GPSWindVector(this.scene)
 
     // Body rate axis helper (p/q/r + gravity)
     this.bodyRateAxis = new BodyRateAxisHelper()
@@ -567,6 +570,9 @@ export class BodyFrameScene {
       this.aeroOverlay.hide()
       this.canopyAeroOverlay.hide()
     }
+    this.windVector.visible = this.aeroOverlay.displayOptions.windVectorVisible
+    const windPosition = this.wingsuitMassOverlay?.group.position ?? this.model.position
+    this.windVector.update(pt, windPosition, inverseBodyQuat)
   }
 
   private handleResize() {
@@ -617,6 +623,7 @@ export class BodyFrameScene {
   setDisplayOptions(options: import('./capture-session').GPSDisplayOptions) {
     this.aeroOverlay.displayOptions = options
     this.canopyAeroOverlay.displayOptions = options
+    this.windVector.visible = options.windVectorVisible
     if (this.trail) this.trail.visible = options.positionTrailsVisible
     if (!options.positionTrailsVisible) this.canopyTrail.setVisible(false)
     this.setIndex(this.currentIndex, this.currentFraction)

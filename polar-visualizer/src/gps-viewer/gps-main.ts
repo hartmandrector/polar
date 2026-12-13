@@ -1088,6 +1088,7 @@ const displayToggles = {
   rotationAccelsVisible: document.getElementById('rotation-accels-toggle') as HTMLInputElement,
   accelBallVisible: document.getElementById('accel-ball-toggle') as HTMLInputElement,
   positionTrailsVisible: document.getElementById('position-trails-toggle') as HTMLInputElement,
+  windVectorVisible: document.getElementById('wind-vector-toggle') as HTMLInputElement,
 }
 
 function readDisplayOptions(): import('./capture-session').GPSDisplayOptions {
@@ -1097,6 +1098,7 @@ function readDisplayOptions(): import('./capture-session').GPSDisplayOptions {
     rotationAccelsVisible: displayToggles.rotationAccelsVisible.checked,
     accelBallVisible: displayToggles.accelBallVisible.checked,
     positionTrailsVisible: displayToggles.positionTrailsVisible.checked,
+    windVectorVisible: displayToggles.windVectorVisible.checked,
   }
 }
 
@@ -2670,6 +2672,7 @@ async function applyCaptureSession(state: CaptureSessionState) {
     rotationAccelsVisible: 'rotationAccels',
     accelBallVisible: 'accelBall',
     positionTrailsVisible: 'trails',
+    windVectorVisible: 'windVector',
   }
   for (const key of Object.keys(displayToggles) as (keyof typeof displayToggles)[]) {
     const value = urlParams.get(displayParams[key])
